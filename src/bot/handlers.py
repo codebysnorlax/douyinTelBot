@@ -17,7 +17,8 @@ from src.system import env
 from src.system.queue import queue_manager, DownloadTask
 from src.system.ui import (
     log_info, log_success, log_warning, log_error, log_queue, log_cache,
-    log_fetch, log_download, log_upload, log_cleanup, log_ffmpeg, strip_emojis
+    log_fetch, log_download, log_upload, log_cleanup, log_ffmpeg, strip_emojis,
+    terminal_step, TAG_UPLOAD, TAG_FFMPEG, TAG_SUCCESS
 )
 from src.storage import db, paths, errors_db
 from src.bot import admin, keyboards
@@ -332,89 +333,89 @@ def register_handlers(bot: TeleBot, config: dict):
             # CASE B: Fresh Photo Album
             if result.get("type") == "album":
                 images = result.get("images", [])
-                log_upload(f"Uploading {len(images)} photos to chat {chat_id}")
-                try:
-                    media_group = []
-                    open_files = []
-                    for idx, img_path in enumerate(images):
-                        f = open(img_path, "rb")
-                        open_files.append(f)
-                        input_media = types.InputMediaPhoto(f)
-                        if idx == 0:
-                            input_media.caption = f"<b>{clean_title}</b>\n\n• {len(images)} Photos"
-                            input_media.parse_mode = "HTML"
-                        media_group.append(input_media)
+                with terminal_step(f"Uploading {len(images)} photos to chat {chat_id}...", tag=TAG_UPLOAD) as step:
+                    try:
+                        media_group = []
+                        open_files = []
+                        for idx, img_path in enumerate(images):
+                            f = open(img_path, "rb")
+                            open_files.append(f)
+                            input_media = types.InputMediaPhoto(f)
+                            if idx == 0:
+                                input_media.caption = f"<b>{clean_title}</b>\n\n• {len(images)} Photos"
+                                input_media.parse_mode = "HTML"
+                            media_group.append(input_media)
 
-                    sent_msgs = bot.send_media_group(chat_id=chat_id, media=media_group)
-                    for f in open_files:
-                        f.close()
+                        sent_msgs = bot.send_media_group(chat_id=chat_id, media=media_group)
+                        for f in open_files:
+                            f.close()
 
-                    # Cache photo IDs
-                    photo_file_ids = []
-                    for m in sent_msgs:
-                        if m.photo:
-                            photo_file_ids.append(m.photo[-1].file_id)
+                        # Cache photo IDs
+                        photo_file_ids = []
+                        for m in sent_msgs:
+                            if m.photo:
+                                photo_file_ids.append(m.photo[-1].file_id)
 
-                    audio_markup = keyboards.make_album_keyboard(vid)
-                    audio_id = None
-                    if result.get("audio_path") and os.path.exists(result["audio_path"]):
-                        with open(result["audio_path"], "rb") as af:
-                            sent_audio = bot.send_audio(
+                        audio_markup = keyboards.make_album_keyboard(vid)
+                        audio_id = None
+                        if result.get("audio_path") and os.path.exists(result["audio_path"]):
+                            with open(result["audio_path"], "rb") as af:
+                                sent_audio = bot.send_audio(
+                                    chat_id=chat_id,
+                                    audio=af,
+                                    title=result.get("music_title", "Douyin Audio"),
+                                    performer=result.get("music_author", "Douyin"),
+                                    reply_markup=audio_markup
+                                )
+                                if sent_audio.audio:
+                                    audio_id = sent_audio.audio.file_id
+                        else:
+                            bot.send_message(
                                 chat_id=chat_id,
-                                audio=af,
-                                title=result.get("music_title", "Douyin Audio"),
-                                performer=result.get("music_author", "Douyin"),
+                                text=f"<b>Album delivered ({len(images)} photos)</b>",
+                                parse_mode="HTML",
                                 reply_markup=audio_markup
                             )
-                            if sent_audio.audio:
-                                audio_id = sent_audio.audio.file_id
-                    else:
-                        bot.send_message(
-                            chat_id=chat_id,
-                            text=f"<b>Album delivered ({len(images)} photos)</b>",
-                            parse_mode="HTML",
-                            reply_markup=audio_markup
+
+                        # Cache JSON of IDs
+                        if photo_file_ids:
+                            cache_payload = json.dumps({"images": photo_file_ids, "audio_id": audio_id})
+                            db.update_telegram_file_id(vid, cache_payload, audio_id=audio_id)
+
+                        bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+                        try:
+                            bot.delete_message(chat_id=chat_id, message_id=message.message_id)
+                        except Exception:
+                            pass
+                        db.record_download(user.id, vid, status="completed")
+                        step.complete(f"Photo album uploaded in {time.time() - t_send_start:.2f}s", tag=TAG_SUCCESS)
+
+                        # Clean local copies if configured
+                        if not keep_local_copy:
+                            for img_p in images:
+                                try:
+                                    os.remove(img_p)
+                                except Exception:
+                                    pass
+                            if result.get("audio_path"):
+                                try:
+                                    os.remove(result["audio_path"])
+                                except Exception:
+                                    pass
+                        return
+
+                    except Exception as e:
+                        log_error(f"Failed to send photo album: {e}")
+                        errors_db.record_error(
+                            error_type="SendAlbumError",
+                            message=str(e),
+                            traceback_str=traceback.format_exc(),
+                            module="task_callback",
+                            user_id=user.id,
+                            video_id=vid
                         )
-
-                    # Cache JSON of IDs
-                    if photo_file_ids:
-                        cache_payload = json.dumps({"images": photo_file_ids, "audio_id": audio_id})
-                        db.update_telegram_file_id(vid, cache_payload, audio_id=audio_id)
-
-                    bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
-                    try:
-                        bot.delete_message(chat_id=chat_id, message_id=message.message_id)
-                    except Exception:
-                        pass
-                    db.record_download(user.id, vid, status="completed")
-                    log_success(f"Photo album uploaded in {time.time() - t_send_start:.2f}s")
-
-                    # Clean local copies if configured
-                    if not keep_local_copy:
-                        for img_p in images:
-                            try:
-                                os.remove(img_p)
-                            except Exception:
-                                pass
-                        if result.get("audio_path"):
-                            try:
-                                os.remove(result["audio_path"])
-                            except Exception:
-                                pass
-                    return
-
-                except Exception as e:
-                    log_error(f"Failed to send photo album: {e}")
-                    errors_db.record_error(
-                        error_type="SendAlbumError",
-                        message=str(e),
-                        traceback_str=traceback.format_exc(),
-                        module="task_callback",
-                        user_id=user.id,
-                        video_id=vid
-                    )
-                    bot.reply_to(message, f"Failed to upload photo album: {e}")
-                    return
+                        bot.reply_to(message, f"Failed to upload photo album: {e}")
+                        return
 
             # CASE C: Fresh Video
             filepath = result.get("filepath")
@@ -422,7 +423,6 @@ def register_handlers(bot: TeleBot, config: dict):
                 bot.edit_message_text("Video download failed: file not found on disk.", chat_id=chat_id, message_id=status_msg.message_id)
                 return
 
-            log_upload(f"Uploading video file ({result['filesize']/(1024*1024):.2f} MB) to chat {chat_id}")
             caption = (
                 f"<b>{clean_title}</b>\n\n"
                 f"• <b>Quality:</b> {result.get('quality', 'HD')}\n"
@@ -432,51 +432,52 @@ def register_handlers(bot: TeleBot, config: dict):
             )
 
             video_markup = keyboards.make_video_keyboard(vid, stream_url=result.get("stream_url", ""))
-            try:
-                with open(filepath, "rb") as vf:
-                    sent = bot.send_video(
-                        chat_id=chat_id,
-                        video=vf,
-                        caption=caption,
-                        parse_mode="HTML",
-                        width=result.get("width", 0),
-                        height=result.get("height", 0),
-                        duration=int(result.get("duration", 0)),
-                        supports_streaming=True,
-                        timeout=120,
-                        reply_markup=video_markup
-                    )
-
-                if sent.video:
-                    db.update_telegram_file_id(vid, sent.video.file_id)
-                    log_cache(f"Saved telegram_file_id: {sent.video.file_id[:25]}... for video: {vid}")
-
-                bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+            with terminal_step(f"Uploading video file ({result['filesize']/(1024*1024):.2f} MB) to chat {chat_id}...", tag=TAG_UPLOAD) as step:
                 try:
-                    bot.delete_message(chat_id=chat_id, message_id=message.message_id)
-                except Exception:
-                    pass
-                db.record_download(user.id, vid, status="completed")
-                log_success(f"Video uploaded in {time.time() - t_send_start:.2f}s")
+                    with open(filepath, "rb") as vf:
+                        sent = bot.send_video(
+                            chat_id=chat_id,
+                            video=vf,
+                            caption=caption,
+                            parse_mode="HTML",
+                            width=result.get("width", 0),
+                            height=result.get("height", 0),
+                            duration=int(result.get("duration", 0)),
+                            supports_streaming=True,
+                            timeout=120,
+                            reply_markup=video_markup
+                        )
 
-                if not keep_local_copy:
+                    if sent.video:
+                        db.update_telegram_file_id(vid, sent.video.file_id)
+                        log_cache(f"Saved telegram_file_id: {sent.video.file_id[:25]}... for video: {vid}")
+
+                    bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
                     try:
-                        os.remove(filepath)
-                        log_cleanup(f"Purged local temp file: {Path(filepath).name}")
+                        bot.delete_message(chat_id=chat_id, message_id=message.message_id)
                     except Exception:
                         pass
+                    db.record_download(user.id, vid, status="completed")
+                    step.complete(f"Video uploaded in {time.time() - t_send_start:.2f}s", tag=TAG_SUCCESS)
 
-            except Exception as e:
-                log_error(f"Failed to send video: {e}")
-                errors_db.record_error(
-                    error_type="SendVideoError",
-                    message=str(e),
-                    traceback_str=traceback.format_exc(),
-                    module="task_callback",
-                    user_id=user.id,
-                    video_id=vid
-                )
-                bot.reply_to(message, f"Failed to upload video: {e}")
+                    if not keep_local_copy:
+                        try:
+                            os.remove(filepath)
+                            log_cleanup(f"Purged local temp file: {Path(filepath).name}")
+                        except Exception:
+                            pass
+
+                except Exception as e:
+                    log_error(f"Failed to send video: {e}")
+                    errors_db.record_error(
+                        error_type="SendVideoError",
+                        message=str(e),
+                        traceback_str=traceback.format_exc(),
+                        module="task_callback",
+                        user_id=user.id,
+                        video_id=vid
+                    )
+                    bot.reply_to(message, f"Failed to upload video: {e}")
 
         # Submit task to concurrency worker queue
         task = DownloadTask(
@@ -586,23 +587,27 @@ def register_handlers(bot: TeleBot, config: dict):
 
         try:
             success = False
-            if local_mp4.exists():
-                log_ffmpeg(f"Extracting audio from local file: {local_mp4.name}")
-                success = media.extract_audio_from_video(local_mp4, audio_path, is_url=False)
-            elif info and info.get("url"):
-                stream_url = info["url"]
-                log_ffmpeg(f"Extracting audio directly from remote stream: {stream_url[:50]}...")
-                success = media.extract_audio_from_video(stream_url, audio_path, is_url=True)
-            else:
-                try:
-                    from src.core.extractors import http_fast
-                    fast_info = http_fast.extract_post_fast_http(vid, "video")
-                    if fast_info and fast_info.get("stream_url"):
-                        stream_url = fast_info["stream_url"]
-                        log_ffmpeg(f"Extracting audio from resolved stream: {stream_url[:50]}...")
-                        success = media.extract_audio_from_video(stream_url, audio_path, is_url=True)
-                except Exception as ex:
-                    logger.debug(f"Fast HTTP resolution for audio failed: {ex}")
+            with terminal_step(f"Extracting audio track for video {vid} via FFMPEG...", tag=TAG_FFMPEG) as step:
+                if local_mp4.exists():
+                    step.update(f"Extracting audio from local file: {local_mp4.name}...")
+                    success = media.extract_audio_from_video(local_mp4, audio_path, is_url=False)
+                elif info and info.get("url"):
+                    stream_url = info["url"]
+                    step.update(f"Extracting audio directly from remote stream: {stream_url[:40]}...")
+                    success = media.extract_audio_from_video(stream_url, audio_path, is_url=True)
+                else:
+                    try:
+                        from src.core.extractors import http_fast
+                        fast_info = http_fast.extract_post_fast_http(vid, "video")
+                        if fast_info and fast_info.get("stream_url"):
+                            stream_url = fast_info["stream_url"]
+                            step.update(f"Extracting audio from resolved stream: {stream_url[:40]}...")
+                            success = media.extract_audio_from_video(stream_url, audio_path, is_url=True)
+                    except Exception as ex:
+                        logger.debug(f"Fast HTTP resolution for audio failed: {ex}")
+
+                if success:
+                    step.complete(f"Audio extraction completed for video {vid}", tag=TAG_FFMPEG)
 
             if not success or not audio_path.exists():
                 bot.edit_message_text(
@@ -614,17 +619,20 @@ def register_handlers(bot: TeleBot, config: dict):
 
             raw_title = (info.get("title") if info else None) or f"Douyin_{vid}"
             clean_title = strip_emojis(raw_title).strip() or f"Douyin_{vid}"
-            with open(audio_path, "rb") as af:
-                sent = bot.send_audio(
-                    chat_id=chat_id,
-                    audio=af,
-                    title=clean_title,
-                    performer="Douyin"
-                )
+            with terminal_step(f"Uploading audio track ({clean_title[:30]}) to chat {chat_id}...", tag=TAG_UPLOAD) as step:
+                with open(audio_path, "rb") as af:
+                    sent = bot.send_audio(
+                        chat_id=chat_id,
+                        audio=af,
+                        title=clean_title,
+                        performer="Douyin"
+                    )
 
-            if sent.audio:
-                db.update_telegram_audio_id(vid, sent.audio.file_id)
-                log_cache(f"Stored telegram_audio_id: {sent.audio.file_id[:25]}... for video {vid}")
+                if sent.audio:
+                    db.update_telegram_audio_id(vid, sent.audio.file_id)
+                    log_cache(f"Stored telegram_audio_id: {sent.audio.file_id[:25]}... for video {vid}")
+
+                step.complete(f"Delivered audio for video {vid} ({clean_title}) to chat {chat_id}.", tag=TAG_SUCCESS)
 
             try:
                 bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
@@ -634,8 +642,6 @@ def register_handlers(bot: TeleBot, config: dict):
             if audio_path.exists():
                 audio_path.unlink(missing_ok=True)
                 log_cleanup(f"Purged temporary audio file: {audio_path.name}")
-
-            log_success(f"Delivered audio for video {vid} ({clean_title}) to chat {chat_id}.")
 
         except Exception as e:
             log_error(f"Audio extraction failure: {e}")

@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from src.system import env
 from src.system.ui import (
     log_info, log_queue, log_cache, log_success, log_error,
-    log_fetch, log_download, log_upload, log_sqlite, strip_emojis
+    log_fetch, log_download, log_upload, log_sqlite, strip_emojis,
+    terminal_step, TAG_FETCH, TAG_WARNING
 )
 from src.storage import db
 
@@ -94,12 +95,13 @@ class TaskQueueManager:
             return 0
 
         # Video ID resolution
-        log_fetch(f"Resolving video ID from target URL: {url}")
-        vid = parser_resolve_id(url)
-        if not vid:
-            vid = "unknown"
-        else:
-            log_fetch(f"Resolved video ID: {vid} for target: {url}")
+        with terminal_step(f"Resolving video ID from target URL: {url}", tag=TAG_FETCH) as step:
+            vid = parser_resolve_id(url)
+            if not vid:
+                vid = "unknown"
+                step.complete(f"Could not resolve video ID from: {url}", tag=TAG_WARNING)
+            else:
+                step.complete(f"Resolved video ID: {vid} for target: {url}", tag=TAG_FETCH)
 
         # 1. Check SQLite Cache for instant deduplication
         cached = db.get_cached_video(vid)

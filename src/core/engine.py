@@ -13,7 +13,10 @@ from urllib.parse import urlparse
 from src.core import parser, cookies, media
 from src.core.extractors import http_fast, ytdlp_engine, browser
 from src.storage import paths
-from src.system.ui import log_info, log_http, log_download, log_browser, strip_emojis
+from src.system.ui import (
+    log_info, log_http, log_download, log_browser, strip_emojis,
+    terminal_step, TAG_DOWNLOAD, TAG_HTTP, TAG_BROWSER, TAG_FETCH, TAG_INFO
+)
 
 logger = logging.getLogger("douyin.core.engine")
 
@@ -35,9 +38,11 @@ def download_douyin(url_or_text: str, output_path: str | Path | None = None, pro
     if progress_hook:
         progress_hook("resolving", f"Resolving {url}...")
 
-    vid, post_type = parser.resolve_post_info(url)
-    if not vid:
-        raise ValueError("Failed to resolve post ID from URL.")
+    with terminal_step(f"Resolving post info from {url[:55]}...", tag=TAG_FETCH) as step:
+        vid, post_type = parser.resolve_post_info(url)
+        if not vid:
+            raise ValueError("Failed to resolve post ID from URL.")
+        step.complete(f"Target identified: ID {vid} ({post_type})", tag=TAG_INFO)
 
     if output_path is None:
         target_dir = paths.get_downloads_dir()
@@ -54,32 +59,36 @@ def download_douyin(url_or_text: str, output_path: str | Path | None = None, pro
     extracted = None
 
     # Tier 0: Direct Mobile API & Fast SSR Extraction (zero browser overhead, sub-second)
-    try:
-        extracted = http_fast.extract_post_fast_http(vid, post_type)
-    except Exception as e:
-        logger.debug(f"Tier 0 Fast HTTP exception: {e}")
-
-    if extracted:
-        log_info(f"Tier 0 (Fast HTTP) extracted ID {vid} in {time.time() - t_start:.2f}s")
-    else:
-        # Tier 1: Native yt-dlp Extractor Engine (zero browser overhead)
+    with terminal_step(f"Analyzing {post_type} {vid} metadata (Tier 0 Fast HTTP)...", tag=TAG_HTTP) as step:
         try:
-            extracted = ytdlp_engine.extract_post_ytdlp(url, vid)
+            extracted = http_fast.extract_post_fast_http(vid, post_type)
         except Exception as e:
-            logger.debug(f"Tier 1 yt-dlp exception: {e}")
+            logger.debug(f"Tier 0 Fast HTTP exception: {e}")
 
         if extracted:
-            log_info(f"Tier 1 (yt-dlp) extracted ID {vid} in {time.time() - t_start:.2f}s")
-        else:
-            # Tier 2: Headless Browser Fallback (only on supported Linux VPS with safe RAM)
-            log_browser("Tiers 0 & 1 missed. Checking Tier 2 browser fallback...")
+            step.complete(f"Tier 0 (Fast HTTP) extracted ID {vid} in {time.time() - t_start:.2f}s", tag=TAG_INFO)
+
+    if not extracted:
+        # Tier 1: Native yt-dlp Extractor Engine (zero browser overhead)
+        with terminal_step(f"Analyzing {post_type} {vid} metadata (Tier 1 yt-dlp)...", tag=TAG_HTTP) as step:
+            try:
+                extracted = ytdlp_engine.extract_post_ytdlp(url, vid)
+            except Exception as e:
+                logger.debug(f"Tier 1 yt-dlp exception: {e}")
+
+            if extracted:
+                step.complete(f"Tier 1 (yt-dlp) extracted ID {vid} in {time.time() - t_start:.2f}s", tag=TAG_INFO)
+
+    if not extracted:
+        # Tier 2: Headless Browser Fallback (only on supported Linux VPS with safe RAM)
+        with terminal_step("Tiers 0 & 1 missed. Checking Tier 2 browser fallback...", tag=TAG_BROWSER) as step:
             try:
                 extracted = browser.extract_post_via_browser(vid, post_type)
             except Exception as e:
                 logger.debug(f"Tier 2 browser exception: {e}")
 
             if extracted:
-                log_info(f"Tier 2 (Browser) extracted ID {vid} in {time.time() - t_start:.2f}s")
+                step.complete(f"Tier 2 (Browser) extracted ID {vid} in {time.time() - t_start:.2f}s", tag=TAG_INFO)
 
     if not extracted:
         raise RuntimeError(
@@ -104,12 +113,13 @@ def download_douyin(url_or_text: str, output_path: str | Path | None = None, pro
         for idx, img_url in enumerate(extracted["image_urls"]):
             img_path = target_dir / f"douyin_{vid}_img_{idx+1}.jpg"
             log_http(f"GET {img_url[:65]}... (Photo {idx+1}/{len(extracted['image_urls'])})")
-            r = requests.get(img_url, headers=req_headers, timeout=30)
-            r.raise_for_status()
-            img_path.write_bytes(r.content)
-            downloaded_images.append(str(img_path.resolve()))
-            total_bytes += len(r.content)
-            log_download(f"Saved photo {idx+1}/{len(extracted['image_urls'])} ({len(r.content)/1024:.1f} KB)")
+            with terminal_step(f"Downloading photo {idx+1}/{len(extracted['image_urls'])}...", tag=TAG_DOWNLOAD) as step:
+                r = requests.get(img_url, headers=req_headers, timeout=30)
+                r.raise_for_status()
+                img_path.write_bytes(r.content)
+                downloaded_images.append(str(img_path.resolve()))
+                total_bytes += len(r.content)
+                step.complete(f"Saved photo {idx+1}/{len(extracted['image_urls'])} ({len(r.content)/1024:.1f} KB)", tag=TAG_DOWNLOAD)
 
         # 2. Download companion audio track if available
         audio_path_str = None
@@ -118,19 +128,20 @@ def download_douyin(url_or_text: str, output_path: str | Path | None = None, pro
         if extracted.get("music_url"):
             audio_path = target_dir / f"douyin_{vid}.mp3"
             log_http(f"GET {extracted['music_url'][:65]}... (Companion Audio)")
-            try:
-                r_a = requests.get(extracted["music_url"], headers=req_headers, timeout=30)
-                if r_a.status_code == 200:
-                    audio_path.write_bytes(r_a.content)
-                    audio_path_str = str(audio_path.resolve())
-                    total_bytes += len(r_a.content)
-                    log_download(f"Saved audio track ({len(r_a.content)/1024:.1f} KB): {audio_path.name}")
-                    ainfo = media.extract_media_info(audio_path)
-                    audio_dur = ainfo.get("duration", 0.0)
-                    if ainfo.get("bitrate"):
-                        audio_bitrate = ainfo["bitrate"]
-            except Exception as e:
-                logger.warning(f"Could not download audio track: {e}")
+            with terminal_step("Downloading companion audio track...", tag=TAG_DOWNLOAD) as step:
+                try:
+                    r_a = requests.get(extracted["music_url"], headers=req_headers, timeout=30)
+                    if r_a.status_code == 200:
+                        audio_path.write_bytes(r_a.content)
+                        audio_path_str = str(audio_path.resolve())
+                        total_bytes += len(r_a.content)
+                        step.complete(f"Saved audio track ({len(r_a.content)/1024:.1f} KB): {audio_path.name}", tag=TAG_DOWNLOAD)
+                        ainfo = media.extract_media_info(audio_path)
+                        audio_dur = ainfo.get("duration", 0.0)
+                        if ainfo.get("bitrate"):
+                            audio_bitrate = ainfo["bitrate"]
+                except Exception as e:
+                    logger.warning(f"Could not download audio track: {e}")
 
         title = extracted.get("title") or f"Douyin_{vid}"
         log_info(
@@ -174,17 +185,21 @@ def download_douyin(url_or_text: str, output_path: str | Path | None = None, pro
         "User-Agent": DEFAULT_UA,
         "Referer": "https://www.douyin.com/"
     }
-    r = requests.get(best_stream, headers=req_headers, stream=True, timeout=60)
-    r.raise_for_status()
 
-    total_bytes = 0
-    with open(target_file, "wb") as f:
-        for chunk in r.iter_content(chunk_size=32768):
-            if chunk:
-                f.write(chunk)
-                total_bytes += len(chunk)
+    with terminal_step(f"Downloading video stream for ID {vid}...", tag=TAG_DOWNLOAD) as step:
+        r = requests.get(best_stream, headers=req_headers, stream=True, timeout=60)
+        r.raise_for_status()
 
-    log_download(f"Wrote {total_bytes:,} bytes ({total_bytes / (1024 * 1024):.2f} MB) to {target_file.name}")
+        total_bytes = 0
+        with open(target_file, "wb") as f:
+            for chunk in r.iter_content(chunk_size=32768):
+                if chunk:
+                    f.write(chunk)
+                    total_bytes += len(chunk)
+                    step.update(f"Downloading video stream ({total_bytes / (1024 * 1024):.2f} MB written)...")
+
+        step.complete(f"Wrote {total_bytes:,} bytes ({total_bytes / (1024 * 1024):.2f} MB) to {target_file.name}", tag=TAG_DOWNLOAD)
+
     title = extracted.get("title") or f"Douyin_{vid}"
 
     # Extract technical video specifications

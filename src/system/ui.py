@@ -80,98 +80,247 @@ def _format_line(tag: str, msg: str, text_color: str = "") -> str:
     return f"{timestamp} {tag} {clean_msg}"
 
 
+def _print_formatted(formatted: str):
+    """Prints a log line, temporarily clearing any active spinner in interactive mode."""
+    with _print_lock:
+        with _spinner_lock:
+            if _is_interactive() and _active_spinners:
+                try:
+                    sys.stdout.write("\r\033[K")
+                except Exception:
+                    pass
+            try:
+                sys.stdout.write(formatted + "\n")
+                sys.stdout.flush()
+            except Exception:
+                pass
+
+
+def log_tag(tag: str, msg: str):
+    """Logs message with given tag and appropriate ANSI color."""
+    color = ""
+    if tag == TAG_SUCCESS:
+        color = GREEN
+    elif tag == TAG_WARNING:
+        color = YELLOW
+    elif tag == TAG_ERROR:
+        color = RED
+    elif tag in (TAG_DOWNLOAD, TAG_FFMPEG, TAG_CACHE):
+        color = BLUE
+    elif tag in (TAG_UPLOAD,):
+        color = GREEN
+    elif tag in (TAG_FETCH, TAG_HTTP):
+        color = CYAN
+    elif tag in (TAG_QUEUE, TAG_BROWSER):
+        color = MAGENTA
+    _print_formatted(_format_line(tag, msg, color))
+
+
 def log_info(msg: str):
-    print(_format_line(TAG_INFO, msg), flush=True)
+    _print_formatted(_format_line(TAG_INFO, msg))
 
 
 def log_success(msg: str):
-    print(_format_line(TAG_SUCCESS, msg, GREEN), flush=True)
+    _print_formatted(_format_line(TAG_SUCCESS, msg, GREEN))
 
 
 def log_warning(msg: str):
-    print(_format_line(TAG_WARNING, msg, YELLOW), flush=True)
+    _print_formatted(_format_line(TAG_WARNING, msg, YELLOW))
 
 
 def log_error(msg: str):
-    print(_format_line(TAG_ERROR, msg, RED), flush=True)
+    _print_formatted(_format_line(TAG_ERROR, msg, RED))
 
 
 def log_queue(msg: str):
-    print(_format_line(TAG_QUEUE, msg, MAGENTA), flush=True)
+    _print_formatted(_format_line(TAG_QUEUE, msg, MAGENTA))
 
 
 def log_cache(msg: str):
-    print(_format_line(TAG_CACHE, msg, BLUE), flush=True)
+    _print_formatted(_format_line(TAG_CACHE, msg, BLUE))
 
 
 def log_fetch(msg: str):
-    print(_format_line(TAG_FETCH, msg, CYAN), flush=True)
+    _print_formatted(_format_line(TAG_FETCH, msg, CYAN))
 
 
 def log_download(msg: str):
-    print(_format_line(TAG_DOWNLOAD, msg, BLUE), flush=True)
+    _print_formatted(_format_line(TAG_DOWNLOAD, msg, BLUE))
 
 
 def log_upload(msg: str):
-    print(_format_line(TAG_UPLOAD, msg, GREEN), flush=True)
+    _print_formatted(_format_line(TAG_UPLOAD, msg, GREEN))
 
 
 def log_cleanup(msg: str):
-    print(_format_line(TAG_CLEANUP, msg, GRAY), flush=True)
+    _print_formatted(_format_line(TAG_CLEANUP, msg, GRAY))
 
 
 def log_sqlite(msg: str):
-    print(_format_line(TAG_SQLITE, msg, YELLOW), flush=True)
+    _print_formatted(_format_line(TAG_SQLITE, msg, YELLOW))
 
 
 def log_http(msg: str):
-    print(_format_line(TAG_HTTP, msg, CYAN), flush=True)
+    _print_formatted(_format_line(TAG_HTTP, msg, CYAN))
 
 
 def log_browser(msg: str):
-    print(_format_line(TAG_BROWSER, msg, MAGENTA), flush=True)
+    _print_formatted(_format_line(TAG_BROWSER, msg, MAGENTA))
 
 
 def log_ffmpeg(msg: str):
-    print(_format_line(TAG_FFMPEG, msg, BLUE), flush=True)
+    _print_formatted(_format_line(TAG_FFMPEG, msg, BLUE))
+
+
+# Spinner Background Thread Synchronization
+_print_lock = threading.Lock()
+_spinner_lock = threading.Lock()
+_active_spinners: list["TerminalSpinner"] = []
+_spinner_thread: threading.Thread | None = None
+_spinner_stop_event = threading.Event()
+
+
+def _is_interactive() -> bool:
+    """Returns True if stdout is an interactive terminal or forcing spinner."""
+    import os
+    try:
+        return sys.stdout.isatty() or os.environ.get("FORCE_SPINNER", "").lower() in ("1", "true")
+    except Exception:
+        return False
+
+
+def _spinner_loop():
+    idx = 0
+    while not _spinner_stop_event.is_set():
+        with _spinner_lock:
+            if not _active_spinners:
+                break
+            current = _active_spinners[-1]
+            frame = TerminalSpinner.FRAMES[idx % len(TerminalSpinner.FRAMES)]
+            msg = current.message
+            tag = current.tag
+            tag_str = f"{tag} " if tag else ""
+            line = f"\r{CYAN}[ {frame} ]{RESET} {tag_str}{msg}   "
+            if _is_interactive():
+                try:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                except Exception:
+                    pass
+        idx += 1
+        time.sleep(0.08)
+
+
+def _start_spinner(spinner: "TerminalSpinner"):
+    global _spinner_thread
+    with _spinner_lock:
+        if spinner not in _active_spinners:
+            _active_spinners.append(spinner)
+        if _is_interactive():
+            if _spinner_thread is None or not _spinner_thread.is_alive():
+                _spinner_stop_event.clear()
+                _spinner_thread = threading.Thread(target=_spinner_loop, daemon=True)
+                _spinner_thread.start()
+
+
+def _stop_spinner(spinner: "TerminalSpinner"):
+    global _spinner_thread
+    with _spinner_lock:
+        if spinner in _active_spinners:
+            _active_spinners.remove(spinner)
+        if _is_interactive():
+            try:
+                sys.stdout.write("\r\033[K")
+                sys.stdout.flush()
+            except Exception:
+                pass
+        if not _active_spinners:
+            _spinner_stop_event.set()
+            _spinner_thread = None
 
 
 class TerminalSpinner:
     """
-    Minimal braille spinner running on a daemon thread.
-    Animates in terminal without emojis.
+    Braille spinner running on a daemon thread.
+    Animates in terminal in real-time with '⣷' and transitions to final log upon completion.
     """
-    FRAMES = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
+    FRAMES = ["⣷", "⣯", "⣟", "⡿", "⢿", "⣻", "⣽", "⣾"]
 
-    def __init__(self, message: str = "Processing..."):
+    def __init__(self, message: str = "Processing...", tag: str = ""):
         self.message = strip_emojis(message)
+        self.tag = tag
         self.running = False
         self._thread = None
-
-    def _spin(self):
-        idx = 0
-        while self.running:
-            frame = self.FRAMES[idx % len(self.FRAMES)]
-            sys.stdout.write(f"\r{CYAN}[ {frame} ]{RESET} {self.message}   ")
-            sys.stdout.flush()
-            idx += 1
-            time.sleep(0.1)
 
     def update_message(self, new_message: str):
         self.message = strip_emojis(new_message)
 
     def start(self):
-        if not self.running and sys.stdout.isatty():
+        if not self.running:
             self.running = True
-            self._thread = threading.Thread(target=self._spin, daemon=True)
-            self._thread.start()
+            _start_spinner(self)
 
-    def stop(self, final_msg: str | None = None):
+    def stop(self, final_msg: str | None = None, final_tag: str | None = None, final_type: str | None = None):
         if self.running:
             self.running = False
-            if self._thread:
-                self._thread.join(timeout=0.3)
-            sys.stdout.write("\r\033[K")
-            sys.stdout.flush()
+            _stop_spinner(self)
             if final_msg:
-                log_info(final_msg)
+                tag = final_tag
+                if not tag:
+                    type_map = {
+                        "download": TAG_DOWNLOAD,
+                        "upload": TAG_UPLOAD,
+                        "fetch": TAG_FETCH,
+                        "info": TAG_INFO,
+                        "ffmpeg": TAG_FFMPEG,
+                        "success": TAG_SUCCESS
+                    }
+                    tag = type_map.get((final_type or "").lower(), TAG_SUCCESS)
+                log_tag(tag, final_msg)
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.stop()
+
+
+class TerminalStep:
+    """Context manager for tracking a unit of work with spinner and completion log."""
+    def __init__(self, message: str, tag: str = "", final_msg: str | None = None, final_tag: str | None = None):
+        self.message = message
+        self.tag = tag
+        self.final_msg = final_msg
+        self.final_tag = final_tag
+        self._spinner = TerminalSpinner(message, tag=tag)
+        self._completed = False
+
+    def update(self, new_message: str):
+        self.message = new_message
+        self._spinner.update_message(new_message)
+
+    def complete(self, final_msg: str | None = None, tag: str | None = None, final_type: str | None = None):
+        if not self._completed:
+            self._completed = True
+            msg = final_msg or self.final_msg
+            t = tag or self.final_tag
+            self._spinner.stop(final_msg=msg, final_tag=t, final_type=final_type)
+
+    def __enter__(self):
+        self._spinner.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if not self._completed:
+            self._spinner.stop()
+
+
+def terminal_step(
+    message: str,
+    tag: str = "",
+    final_msg: str | None = None,
+    final_tag: str | None = None
+) -> TerminalStep:
+    """Creates a step context manager animating '⣷' while executing."""
+    return TerminalStep(message, tag=tag, final_msg=final_msg, final_tag=final_tag)
