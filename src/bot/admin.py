@@ -141,25 +141,168 @@ def build_admin_queue_panel() -> tuple[str, types.InlineKeyboardMarkup]:
     return text, keyboards.make_back_to_menu_keyboard(refresh_callback="adm:queue")
 
 
-def build_admin_history_panel(page: int = 1) -> tuple[str, types.InlineKeyboardMarkup]:
-    """Renders paginated list of downloaded Douyin items."""
-    videos, total_pages = db.get_video_history(page=page, per_page=5)
-    total_count = db.count_video_history()
+def build_admin_history_panel(page: int = 1, exclude_user_id: int | None = None) -> tuple[str, types.InlineKeyboardMarkup]:
+    """Renders paginated list of downloaded Douyin items, excluding admin's own downloads."""
+    items, total_count, total_pages = db.get_downloads_history(page=page, page_size=5, exclude_user_id=exclude_user_id)
 
-    if not videos:
-        text = "<b>Download History</b>\n\n<i>No videos or albums recorded in database yet.</i>"
+    if not items or total_count == 0:
+        text = (
+            "<b>User Download History</b>\n\n"
+            "<i>No download records from other users found in database.</i>\n\n"
+            "<i>(Admin's own downloads are excluded from this view).</i>"
+        )
         return text, keyboards.make_back_to_menu_keyboard()
 
-    lines = [f"<b>Download History ({total_count} total items — Page {page}/{total_pages}):</b>\n"]
-    for v in videos:
-        vid = v["video_id"]
-        v_title = v.get("title") or f"Post {vid}"
-        size_mb = (v.get("filesize") or 0) / (1024 * 1024)
-        has_cache = "Cached" if v.get("telegram_file_id") else "No File ID"
-        lines.append(f"• <b>{v_title[:32]}</b>\n  ID: <code>{vid}</code> | {size_mb:.1f} MB | {has_cache}")
+    cur_page = max(1, min(page, total_pages))
+    start_idx = (cur_page - 1) * 5 + 1
+    end_idx = min(start_idx + len(items) - 1, total_count)
 
-    markup = keyboards.make_history_pagination_keyboard(page, total_pages, videos)
-    return "\n".join(lines), markup
+    lines = []
+    for offset_idx, r in enumerate(items, start=start_idx):
+        vid = r.get("video_id", "unknown")
+        fmt = r.get("format") or "Media"
+        size_mb = (r.get("filesize") or 0) / (1024 * 1024)
+        q = r.get("quality") or "HD"
+        title = (r.get("title") or vid)[:28]
+        uid = r.get("user_id", "")
+        created = (r.get("created_at") or "")[:19].replace("T", " ")
+        lines.append(
+            f"<b>{offset_idx}.</b> <code>{vid}</code> ({fmt})\n"
+            f"   {title}...\n"
+            f"   Size: {size_mb:.2f} MB | {q} | User: <code>{uid}</code>\n"
+            f"   Date: {created}"
+        )
+
+    history_block = "\n\n".join(lines)
+    text = (
+        f"<b>User Download History</b> (Page {cur_page}/{total_pages} — Total: {total_count})\n"
+        f"<i>Showing {start_idx} to {end_idx} of {total_count} records (Admin excluded)</i>\n\n"
+        f"{history_block}\n\n"
+        "<i>Click below to watch / view any of these posts:</i>"
+    )
+
+    markup = keyboards.make_history_pagination_keyboard(cur_page, total_pages, items, start_idx=start_idx)
+    return text, markup
+
+
+def deliver_media_to_admin(bot, vid: str, chat_id: int):
+    """Delivers a cached recent video or photo album directly to the admin."""
+    import html
+    import json
+    from src.system.ui import strip_emojis
+    cached = db.get_cached_video(vid)
+    if not cached:
+        bot.send_message(chat_id, f"No record found in database for ID: <code>{vid}</code>.", parse_mode="HTML")
+        return
+
+    raw_title = cached.get("title") or f"Douyin_{vid}"
+    clean_title = strip_emojis(raw_title).strip() or f"Douyin_{vid}"
+    safe_title = html.escape(clean_title)
+    filesize = cached.get("filesize", 0)
+    size_mb = filesize / (1024 * 1024)
+    stream_url = cached.get("url", "")
+    is_album = cached.get("format") == "Photo Album" or (cached.get("telegram_file_id") and str(cached["telegram_file_id"]).startswith("{"))
+
+    if is_album:
+        album_markup = keyboards.make_album_keyboard(vid)
+        caption = (
+            f"<b>{safe_title}</b>\n\n"
+            f"• <b>Quality:</b> {cached.get('quality', 'Album')}\n"
+            f"• <b>Size:</b> {size_mb:.2f} MB"
+        )
+        cached_file_id = cached.get("telegram_file_id")
+        if cached_file_id and str(cached_file_id).startswith("{"):
+            try:
+                cdata = json.loads(cached_file_id)
+                photos = cdata.get("images") or cdata.get("photos", [])
+                audio_id = cdata.get("audio_id") or cdata.get("audio") or cached.get("telegram_audio_id")
+                if photos:
+                    media_group = [types.InputMediaPhoto(media=fid, caption=caption if i == 0 else "", parse_mode="HTML") for i, fid in enumerate(photos)]
+                    bot.send_media_group(chat_id=chat_id, media=media_group)
+                if audio_id:
+                    bot.send_audio(chat_id=chat_id, audio=audio_id, title=safe_title, performer="Douyin", reply_markup=album_markup)
+                else:
+                    bot.send_message(chat_id=chat_id, text=caption, parse_mode="HTML", reply_markup=album_markup)
+            except Exception as e:
+                bot.send_message(chat_id, f"Failed to deliver album: {e}")
+        return
+
+    # Regular Video
+    markup = keyboards.make_video_keyboard(vid, stream_url)
+    caption = (
+        f"<b>{safe_title}</b>\n\n"
+        f"• <b>Quality:</b> {cached.get('quality', 'HD')}\n"
+        f"• <b>Format:</b> {cached.get('format', 'MP4')} ({cached.get('codec', 'H264')})\n"
+        f"• <b>Duration:</b> {cached.get('duration', 0.0)}s\n"
+        f"• <b>Size:</b> {size_mb:.2f} MB"
+    )
+    if cached.get("telegram_file_id"):
+        bot.send_video(chat_id=chat_id, video=cached["telegram_file_id"], caption=caption, parse_mode="HTML", reply_markup=markup)
+    else:
+        bot.send_message(chat_id=chat_id, text=caption, parse_mode="HTML", reply_markup=markup)
+
+
+def export_history_file(bot, chat_id: int, exclude_user_id: int | None = None):
+    """Generates and delivers a complete audit log file containing user download records (admin excluded)."""
+    from datetime import datetime
+    from src.system.ui import strip_emojis, log_success, log_error
+    records = db.get_all_downloads_for_export(exclude_user_id=exclude_user_id)
+    if not records:
+        bot.send_message(chat_id, "No download records from other users available to export.")
+        return
+
+    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+    target_dir = paths.get_downloads_dir()
+    export_path = target_dir / f"douyin_history_{timestamp_str}.txt"
+
+    try:
+        with open(export_path, "w", encoding="utf-8") as f:
+            f.write("=" * 64 + "\n")
+            f.write("      DOUYIN USER DOWNLOAD HISTORY AUDIT (ADMIN EXCLUDED)       \n")
+            f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(f"Total User Download Transactions: {len(records)}\n")
+            f.write("=" * 64 + "\n\n")
+
+            for idx, r in enumerate(records, start=1):
+                vid = r.get("video_id", "N/A")
+                uid = r.get("user_id", "N/A")
+                username = f"@{r['username']}" if r.get("username") else "N/A"
+                fname = r.get("first_name") or ""
+                fmt = r.get("format") or "Video"
+                quality = r.get("quality") or "HD"
+                size_mb = (r.get("filesize") or 0) / (1024 * 1024)
+                dl_count = r.get("downloads_count", 1)
+                date = (r.get("created_at") or "").replace("T", " ")
+                title = strip_emojis(r.get("title") or "N/A").strip()
+
+                f.write(f"[{idx}] Post ID: {vid} | Format: {fmt} | Quality: {quality}\n")
+                f.write(f"    Title: {title}\n")
+                f.write(f"    Size: {size_mb:.2f} MB | Duplicate Requests: {dl_count}\n")
+                f.write(f"    Requester: {fname} (ID: {uid}, {username})\n")
+                f.write(f"    Timestamp: {date}\n")
+                f.write("-" * 64 + "\n")
+
+        with open(export_path, "rb") as doc:
+            bot.send_document(
+                chat_id=chat_id,
+                document=doc,
+                caption=(
+                    f"<b>User Download History Report</b> (Admin Excluded)\n\n"
+                    f"• <b>Total Records:</b> {len(records)}\n"
+                    f"• <b>Generated:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+                ),
+                parse_mode="HTML"
+            )
+        log_success(f"Delivered user history audit report ({len(records)} entries) to admin {chat_id}")
+    except Exception as e:
+        log_error(f"Failed exporting history: {e}")
+        bot.send_message(chat_id, f"Failed to export history: {e}")
+    finally:
+        if export_path.exists():
+            try:
+                export_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def build_single_video_card(video_id: str, return_page: int = 1) -> tuple[str, types.InlineKeyboardMarkup]:

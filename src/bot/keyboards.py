@@ -35,16 +35,24 @@ def make_back_to_menu_keyboard(refresh_callback: str | None = None) -> types.Inl
     return markup
 
 
-def make_history_pagination_keyboard(current_page: int, total_pages: int, page_videos: list[dict]) -> types.InlineKeyboardMarkup:
-    """Builds media history inspect buttons and pagination controls."""
+def make_history_pagination_keyboard(
+    current_page: int,
+    total_pages: int,
+    page_items: list[dict],
+    start_idx: int = 1
+) -> types.InlineKeyboardMarkup:
+    """Builds media history inspect buttons, pagination controls, and export options."""
     markup = types.InlineKeyboardMarkup()
 
-    # Video action buttons
-    for v in page_videos:
-        vid = v["video_id"]
-        v_title = v.get("title") or f"Post {vid}"
-        btn_label = f"Inspect #{vid[-6:]}: {v_title[:24]}"
-        markup.row(types.InlineKeyboardButton(btn_label, callback_data=f"adm:vshow:{vid}:{current_page}"))
+    # Video action buttons: Show #{idx} and Specs
+    for offset_idx, r in enumerate(page_items, start=start_idx):
+        vid = r.get("video_id", "unknown")
+        fmt = r.get("format") or "Media"
+        media_type = "Album" if "Album" in fmt else "Video"
+        markup.row(
+            types.InlineKeyboardButton(f"Show #{offset_idx} ({media_type})", callback_data=f"adm:show:{vid}"),
+            types.InlineKeyboardButton(f"Specs {vid[:8]}", callback_data=f"status:{vid}")
+        )
 
     # Pagination navigation row
     nav_buttons = []
@@ -54,8 +62,55 @@ def make_history_pagination_keyboard(current_page: int, total_pages: int, page_v
     if current_page < total_pages:
         nav_buttons.append(types.InlineKeyboardButton("Next »", callback_data=f"adm:hist:{current_page + 1}"))
 
-    markup.row(*nav_buttons)
+    if nav_buttons:
+        markup.row(*nav_buttons)
+
+    # Action row: Export audit file and refresh
+    markup.row(
+        types.InlineKeyboardButton("Export Full History (TXT)", callback_data="adm:export_hist"),
+        types.InlineKeyboardButton("Refresh", callback_data=f"adm:hist:{current_page}")
+    )
     markup.row(types.InlineKeyboardButton("« Back to Menu", callback_data="adm:menu"))
+    return markup
+
+
+def make_video_keyboard(vid: str, stream_url: str = "") -> types.InlineKeyboardMarkup:
+    """Creates the 4 interactive inline buttons shown under downloaded videos."""
+    markup = types.InlineKeyboardMarkup()
+
+    # Row 1: Audio button
+    btn_audio = types.InlineKeyboardButton(text="Audio", callback_data=f"audio:{vid}")
+
+    # Row 2: Check duplicate & banned status button
+    btn_status = types.InlineKeyboardButton(
+        text="Check duplicate & banned status",
+        callback_data=f"status:{vid}"
+    )
+
+    # Row 3: HD Download and Origin URL
+    origin_url = f"https://www.douyin.com/video/{vid}"
+    hd_url = stream_url if (stream_url and stream_url.startswith("http")) else origin_url
+    btn_hd = types.InlineKeyboardButton(text="HD Download", url=hd_url)
+    btn_origin = types.InlineKeyboardButton(text="Origin URL", url=origin_url)
+
+    markup.row(btn_audio)
+    markup.row(btn_status)
+    markup.row(btn_hd, btn_origin)
+    return markup
+
+
+def make_album_keyboard(vid: str) -> types.InlineKeyboardMarkup:
+    """Creates the interactive inline buttons for photo albums."""
+    markup = types.InlineKeyboardMarkup()
+    btn_status = types.InlineKeyboardButton(
+        text="Check duplicate & banned status",
+        callback_data=f"status:{vid}"
+    )
+    origin_url = f"https://www.douyin.com/note/{vid}"
+    btn_origin = types.InlineKeyboardButton(text="Origin URL", url=origin_url)
+
+    markup.row(btn_status)
+    markup.row(btn_origin)
     return markup
 
 

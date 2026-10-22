@@ -1,0 +1,83 @@
+"""
+Unit tests for src/bot/handlers.py
+"""
+
+import unittest
+from unittest.mock import MagicMock, patch
+from telebot import TeleBot
+
+from src.bot import handlers
+
+
+class TestHandlers(unittest.TestCase):
+
+    def setUp(self):
+        self.bot = TeleBot("123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11", threaded=False)
+        self.config = {
+            "telegram_token": "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
+            "admin_id": 5442726683,
+            "keep_local_copy": False
+        }
+        handlers.register_handlers(self.bot, self.config)
+
+    def test_handlers_registered(self):
+        # Verify message handlers exist
+        self.assertTrue(len(self.bot.message_handlers) > 0)
+        # Verify callback query handlers exist
+        self.assertTrue(len(self.bot.callback_query_handlers) > 0)
+
+    @patch("src.storage.db.get_cached_video")
+    def test_status_callback_handler(self, mock_get_video):
+        mock_get_video.return_value = {
+            "video_id": "7699399848038466010",
+            "title": "Test Video",
+            "filesize": 2694840,
+            "quality": "4K Ultra HD",
+            "format": "MP4",
+            "codec": "HEVC/AAC",
+            "duration": 5.5,
+            "bitrate": 3740,
+            "downloads_count": 2,
+            "telegram_file_id": "BAACAgIAAxkBAA..."
+        }
+
+        call = MagicMock()
+        call.id = "cb_123"
+        call.data = "status:7699399848038466010"
+        call.from_user.id = 12345
+        call.message.chat.id = 12345
+
+        with patch.object(self.bot, "answer_callback_query") as mock_answer:
+            self.bot.process_new_callback_query([call])
+            self.assertTrue(mock_answer.called)
+            args, kwargs = mock_answer.call_args
+            text = kwargs.get("text", "")
+            self.assertIn("Quality: 4K Ultra HD", text)
+            self.assertIn("Banned: None", text)
+            self.assertIn("Cache: Instant (Active) (2x)", text)
+            self.assertTrue(kwargs.get("show_alert", False))
+
+    @patch("src.storage.db.get_cached_video")
+    def test_cached_audio_callback_handler(self, mock_get_video):
+        mock_get_video.return_value = {
+            "video_id": "7699399848038466010",
+            "title": "Test Video",
+            "telegram_audio_id": "CQACAgIAAxkBAA..."
+        }
+
+        call = MagicMock()
+        call.id = "cb_456"
+        call.data = "audio:7699399848038466010"
+        call.from_user.id = 12345
+        call.message.chat.id = 12345
+
+        with patch.object(self.bot, "send_audio") as mock_send_audio, \
+             patch.object(self.bot, "answer_callback_query"):
+            self.bot.process_new_callback_query([call])
+            self.assertTrue(mock_send_audio.called)
+            args, kwargs = mock_send_audio.call_args
+            self.assertEqual(kwargs.get("audio"), "CQACAgIAAxkBAA...")
+
+
+if __name__ == "__main__":
+    unittest.main()

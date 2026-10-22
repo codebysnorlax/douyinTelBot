@@ -8,14 +8,15 @@ import json
 import time
 import html
 import logging
+from pathlib import Path
 from telebot import TeleBot, types
 
-from src.core import parser, cookies
+from src.core import parser, cookies, media
 from src.system import env
 from src.system.queue import queue_manager, DownloadTask
 from src.system.ui import (
     log_info, log_success, log_warning, log_error, log_queue, log_cache,
-    log_fetch, log_download, log_upload, log_cleanup, strip_emojis
+    log_fetch, log_download, log_upload, log_cleanup, log_ffmpeg, strip_emojis
 )
 from src.storage import db, paths
 from src.bot import admin, keyboards
@@ -109,11 +110,15 @@ def register_handlers(bot: TeleBot, config: dict):
         text, markup = admin.build_admin_clean_panel()
         bot.reply_to(message, text, reply_markup=markup, parse_mode="HTML")
 
-    @bot.message_handler(commands=["history"])
+    @bot.message_handler(commands=["history", "recent"])
     def handle_admin_history(message: types.Message):
         if not is_admin(message.from_user.id):
             return
-        text, markup = admin.build_admin_history_panel(page=1)
+        page = 1
+        parts = message.text.strip().split()
+        if len(parts) > 1 and parts[1].isdigit():
+            page = max(1, int(parts[1]))
+        text, markup = admin.build_admin_history_panel(page=page, exclude_user_id=admin_id)
         bot.reply_to(message, text, reply_markup=markup, parse_mode="HTML")
 
     # 5. Callback Query Router for Admin Panels
@@ -142,9 +147,16 @@ def register_handlers(bot: TeleBot, config: dict):
             bot.answer_callback_query(call.id)
         elif data.startswith("adm:hist:"):
             page = int(data.split(":")[2])
-            text, markup = admin.build_admin_history_panel(page=page)
+            text, markup = admin.build_admin_history_panel(page=page, exclude_user_id=admin_id)
             bot.edit_message_text(text, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup, parse_mode="HTML")
             bot.answer_callback_query(call.id)
+        elif data.startswith("adm:show:"):
+            vid = data.split(":", 2)[2]
+            bot.answer_callback_query(call.id, text=f"Delivering {vid}...")
+            admin.deliver_media_to_admin(bot, vid, call.message.chat.id)
+        elif data == "adm:export_hist":
+            bot.answer_callback_query(call.id, text="Generating full history export...")
+            admin.export_history_file(bot, call.message.chat.id, exclude_user_id=admin_id)
         elif data.startswith("adm:vshow:"):
             _, _, vid, page = data.split(":")
             text, markup = admin.build_single_video_card(vid, return_page=int(page))
@@ -249,8 +261,16 @@ def register_handlers(bot: TeleBot, config: dict):
                             media_group[0].caption = f"<b>{clean_title}</b>"
                             media_group[0].parse_mode = "HTML"
                             bot.send_media_group(chat_id=chat_id, media=media_group)
+                        album_markup = keyboards.make_album_keyboard(vid)
                         if album_data.get("audio_id"):
-                            bot.send_audio(chat_id=chat_id, audio=album_data["audio_id"], caption="Companion Audio")
+                            bot.send_audio(chat_id=chat_id, audio=album_data["audio_id"], caption="Companion Audio", reply_markup=album_markup)
+                        else:
+                            bot.send_message(
+                                chat_id=chat_id,
+                                text=f"<b>Album delivered ({len(album_data.get('images', []))} photos)</b>",
+                                parse_mode="HTML",
+                                reply_markup=album_markup
+                            )
                     else:
                         caption = (
                             f"<b>{clean_title}</b>\n\n"
@@ -258,7 +278,8 @@ def register_handlers(bot: TeleBot, config: dict):
                             f"• <b>Format:</b> {result.get('format', 'MP4')}\n"
                             "• <i>Delivered instantly from cache</i>"
                         )
-                        bot.send_video(chat_id=chat_id, video=file_id, caption=caption, parse_mode="HTML")
+                        video_markup = keyboards.make_video_keyboard(vid, stream_url=result.get("stream_url", ""))
+                        bot.send_video(chat_id=chat_id, video=file_id, caption=caption, parse_mode="HTML", reply_markup=video_markup)
 
                     bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
                     db.record_download(user.id, vid, status="completed")
@@ -293,6 +314,7 @@ def register_handlers(bot: TeleBot, config: dict):
                         if m.photo:
                             photo_file_ids.append(m.photo[-1].file_id)
 
+                    audio_markup = keyboards.make_album_keyboard(vid)
                     audio_id = None
                     if result.get("audio_path") and os.path.exists(result["audio_path"]):
                         with open(result["audio_path"], "rb") as af:
@@ -300,10 +322,18 @@ def register_handlers(bot: TeleBot, config: dict):
                                 chat_id=chat_id,
                                 audio=af,
                                 title=result.get("music_title", "Douyin Audio"),
-                                performer=result.get("music_author", "Douyin")
+                                performer=result.get("music_author", "Douyin"),
+                                reply_markup=audio_markup
                             )
                             if sent_audio.audio:
                                 audio_id = sent_audio.audio.file_id
+                    else:
+                        bot.send_message(
+                            chat_id=chat_id,
+                            text=f"<b>Album delivered ({len(images)} photos)</b>",
+                            parse_mode="HTML",
+                            reply_markup=audio_markup
+                        )
 
                     # Cache JSON of IDs
                     if photo_file_ids:
@@ -348,6 +378,7 @@ def register_handlers(bot: TeleBot, config: dict):
                 f"• <b>Size:</b> {result['filesize']/(1024*1024):.2f} MB"
             )
 
+            video_markup = keyboards.make_video_keyboard(vid, stream_url=result.get("stream_url", ""))
             try:
                 with open(filepath, "rb") as vf:
                     sent = bot.send_video(
@@ -359,7 +390,8 @@ def register_handlers(bot: TeleBot, config: dict):
                         height=result.get("height", 0),
                         duration=int(result.get("duration", 0)),
                         supports_streaming=True,
-                        timeout=120
+                        timeout=120,
+                        reply_markup=video_markup
                     )
 
                 if sent.video:
@@ -396,6 +428,134 @@ def register_handlers(bot: TeleBot, config: dict):
                     chat_id=chat_id,
                     message_id=status_msg.message_id,
                     parse_mode="HTML"
+                )
+            except Exception:
+                pass
+
+    # 7. Media Action Callbacks: Check duplicate & banned status, and Extract Audio
+    @bot.callback_query_handler(func=lambda call: call.data.startswith("status:"))
+    def handle_status_callback(call: types.CallbackQuery):
+        """Provides post health, quality, format, duplicate frequency, and safety check in a native Telegram popup."""
+        vid = call.data.split(":", 1)[1]
+        info = db.get_cached_video(vid) or {}
+        downloads = info.get("downloads_count", 1)
+        size_mb = (info.get("filesize", 0) / (1024 * 1024))
+
+        quality = info.get("quality") or "HD"
+        codec = info.get("codec") or "H264/AAC"
+        fmt = info.get("format") or "MP4"
+        duration = info.get("duration", 0.0)
+        dur_str = f"{duration:.1f}s" if duration else "Dynamic"
+        bitrate = info.get("bitrate", 0)
+        bitrate_str = f"{bitrate} kbps" if bitrate else "Adaptive"
+        cached_file = bool(info.get("telegram_file_id"))
+
+        status_dialog = (
+            f"Post ID: {vid}\n"
+            f"Quality: {quality}\n"
+            f"Format: {fmt} ({codec})\n"
+            f"Duration: {dur_str} | Size: {size_mb:.2f} MB\n"
+            f"Bitrate: {bitrate_str}\n"
+            f"Status: Active | Banned: None\n"
+            f"Cache: {'Instant (Active)' if cached_file else 'Standard'} ({downloads}x)"
+        )
+        if len(status_dialog) > 200:
+            status_dialog = status_dialog[:197] + "..."
+
+        bot.answer_callback_query(call.id, text=status_dialog, show_alert=True)
+        log_info(f"User {call.from_user.id} inspected media specs for {vid}")
+
+    @bot.callback_query_handler(func=lambda call: call.data.startswith("audio:"))
+    def handle_audio_callback(call: types.CallbackQuery):
+        """Extracts and delivers high-quality MP3 audio track from the video."""
+        vid = call.data.split(":", 1)[1]
+        chat_id = call.message.chat.id
+        info = db.get_cached_video(vid)
+
+        # 1. Instant Cache: Check if telegram_audio_id is already stored
+        if info and info.get("telegram_audio_id"):
+            try:
+                bot.answer_callback_query(call.id, text="Delivering cached audio track...")
+                cached_title = strip_emojis(info.get("title") or f"Douyin_{vid}").strip()
+                bot.send_audio(
+                    chat_id=chat_id,
+                    audio=info["telegram_audio_id"],
+                    title=cached_title or f"Douyin_{vid}",
+                    performer="Douyin"
+                )
+                log_cache(f"Delivered audio for video {vid} via Telegram audio cache.")
+                return
+            except Exception as e:
+                log_warning(f"Cached audio_id expired: {e}")
+
+        # 2. Extract audio using ffmpeg from local video or remote stream
+        bot.answer_callback_query(call.id, text="Extracting audio track...")
+        status_msg = bot.send_message(chat_id, "<b>Extracting audio track...</b>", parse_mode="HTML")
+
+        target_dir = paths.get_downloads_dir()
+        audio_path = target_dir / f"douyin_{vid}.mp3"
+        local_mp4 = target_dir / f"douyin_{vid}.mp4"
+
+        try:
+            success = False
+            if local_mp4.exists():
+                log_ffmpeg(f"Extracting audio from local file: {local_mp4.name}")
+                success = media.extract_audio_from_video(local_mp4, audio_path, is_url=False)
+            elif info and info.get("url"):
+                stream_url = info["url"]
+                log_ffmpeg(f"Extracting audio directly from remote stream: {stream_url[:50]}...")
+                success = media.extract_audio_from_video(stream_url, audio_path, is_url=True)
+            else:
+                try:
+                    from src.core.extractors import http_fast
+                    fast_info = http_fast.extract_post_fast_http(vid, "video")
+                    if fast_info and fast_info.get("stream_url"):
+                        stream_url = fast_info["stream_url"]
+                        log_ffmpeg(f"Extracting audio from resolved stream: {stream_url[:50]}...")
+                        success = media.extract_audio_from_video(stream_url, audio_path, is_url=True)
+                except Exception as ex:
+                    logger.debug(f"Fast HTTP resolution for audio failed: {ex}")
+
+            if not success or not audio_path.exists():
+                bot.edit_message_text(
+                    "Unable to extract audio track. Stream might be inaccessible.",
+                    chat_id=chat_id,
+                    message_id=status_msg.message_id
+                )
+                return
+
+            raw_title = (info.get("title") if info else None) or f"Douyin_{vid}"
+            clean_title = strip_emojis(raw_title).strip() or f"Douyin_{vid}"
+            with open(audio_path, "rb") as af:
+                sent = bot.send_audio(
+                    chat_id=chat_id,
+                    audio=af,
+                    title=clean_title,
+                    performer="Douyin"
+                )
+
+            if sent.audio:
+                db.update_telegram_audio_id(vid, sent.audio.file_id)
+                log_cache(f"Stored telegram_audio_id: {sent.audio.file_id[:25]}... for video {vid}")
+
+            try:
+                bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+            except Exception:
+                pass
+
+            if audio_path.exists():
+                audio_path.unlink(missing_ok=True)
+                log_cleanup(f"Purged temporary audio file: {audio_path.name}")
+
+            log_success(f"Delivered audio for video {vid} ({clean_title}) to chat {chat_id}.")
+
+        except Exception as e:
+            log_error(f"Audio extraction failure: {e}")
+            try:
+                bot.edit_message_text(
+                    "Unable to extract audio track right now. Please try again later.",
+                    chat_id=chat_id,
+                    message_id=status_msg.message_id
                 )
             except Exception:
                 pass

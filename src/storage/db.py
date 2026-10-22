@@ -171,6 +171,18 @@ def update_telegram_file_id(video_id: str, file_id: str, audio_id: str | None = 
                 """, (file_id, now, video_id))
 
 
+def update_telegram_audio_id(video_id: str, audio_id: str):
+    """Caches Telegram audio_id for instant future audio delivery."""
+    now = datetime.now().isoformat()
+    with _lock:
+        with get_connection() as conn:
+            conn.execute("""
+            UPDATE videos
+            SET telegram_audio_id = ?, updated_at = ?
+            WHERE video_id = ?;
+            """, (audio_id, now, video_id))
+
+
 def record_download(user_id: int, video_id: str, status: str = "completed"):
     """Logs download event and increments user total downloads."""
     now = datetime.now().isoformat()
@@ -249,25 +261,85 @@ def get_top_users(limit: int = 10) -> list[dict]:
             return [dict(r) for r in rows]
 
 
-def get_video_history(page: int = 1, per_page: int = 5) -> tuple[list[dict], int]:
-    """Returns paginated list of recorded media."""
-    offset = (page - 1) * per_page
+def get_downloads_history(page: int = 1, page_size: int = 5, exclude_user_id: int | None = None) -> tuple[list[dict], int, int]:
+    """
+    Returns paginated download records, total count, and total pages.
+    Excludes specified user_id (e.g. admin) if provided.
+    """
     with _lock:
         with get_connection() as conn:
-            total = conn.execute("SELECT COUNT(*) as cnt FROM videos;").fetchone()["cnt"]
-            total_pages = max(1, math.ceil(total / per_page))
-            rows = conn.execute("""
-            SELECT * FROM videos
-            ORDER BY created_at DESC LIMIT ? OFFSET ?;
-            """, (per_page, offset)).fetchall()
-            return [dict(r) for r in rows], total_pages
+            where_clauses = ["d.status = 'completed'"]
+            params = []
+            if exclude_user_id is not None:
+                where_clauses.append("d.user_id != ?")
+                params.append(exclude_user_id)
+
+            where_str = "WHERE " + " AND ".join(where_clauses)
+            count_where_str = "WHERE " + " AND ".join(["status = 'completed'"] + (["user_id != ?"] if exclude_user_id is not None else []))
+            count_params = [exclude_user_id] if exclude_user_id is not None else []
+
+            cur = conn.execute(f"SELECT COUNT(*) FROM downloads {count_where_str};", count_params)
+            total_count = cur.fetchone()[0]
+            if total_count == 0:
+                return [], 0, 1
+
+            total_pages = max(1, math.ceil(total_count / page_size))
+            cur_page = max(1, min(page, total_pages))
+            offset = (cur_page - 1) * page_size
+
+            query_params = list(params) + [page_size, offset]
+            cur = conn.execute(f"""
+            SELECT d.id, d.user_id, d.video_id, d.status, d.created_at,
+                   v.title, v.filesize, v.quality, v.format, v.telegram_file_id
+            FROM downloads d
+            LEFT JOIN videos v ON d.video_id = v.video_id
+            {where_str}
+            ORDER BY d.id DESC LIMIT ? OFFSET ?;
+            """, query_params)
+            items = [dict(row) for row in cur.fetchall()]
+            return items, total_count, total_pages
 
 
-def count_video_history() -> int:
-    """Returns total number of recorded videos in database."""
+def get_all_downloads_for_export(exclude_user_id: int | None = None) -> list[dict]:
+    """Returns all download records ordered chronologically for full audit export, optionally excluding a user."""
     with _lock:
         with get_connection() as conn:
-            return conn.execute("SELECT COUNT(*) as cnt FROM videos;").fetchone()["cnt"]
+            where_clauses = ["d.status = 'completed'"]
+            params = []
+            if exclude_user_id is not None:
+                where_clauses.append("d.user_id != ?")
+                params.append(exclude_user_id)
+
+            where_str = "WHERE " + " AND ".join(where_clauses)
+            cur = conn.execute(f"""
+            SELECT d.id, d.user_id, u.username, u.first_name, d.video_id, d.status, d.created_at,
+                   v.title, v.filesize, v.quality, v.format, v.downloads_count
+            FROM downloads d
+            LEFT JOIN users u ON d.user_id = u.user_id
+            LEFT JOIN videos v ON d.video_id = v.video_id
+            {where_str}
+            ORDER BY d.id DESC;
+            """, params)
+            return [dict(row) for row in cur.fetchall()]
+
+
+def get_video_history(page: int = 1, per_page: int = 5, exclude_user_id: int | None = None) -> tuple[list[dict], int]:
+    """Returns paginated list of recorded media, optionally excluding a user."""
+    items, _, total_pages = get_downloads_history(page=page, page_size=per_page, exclude_user_id=exclude_user_id)
+    return items, total_pages
+
+
+def count_video_history(exclude_user_id: int | None = None) -> int:
+    """Returns total number of recorded downloads in database, optionally excluding a user."""
+    with _lock:
+        with get_connection() as conn:
+            where_clauses = ["status = 'completed'"]
+            params = []
+            if exclude_user_id is not None:
+                where_clauses.append("user_id != ?")
+                params.append(exclude_user_id)
+            where_str = "WHERE " + " AND ".join(where_clauses)
+            return conn.execute(f"SELECT COUNT(*) as cnt FROM downloads {where_str};", params).fetchone()["cnt"]
 
 
 def purge_all_cached_file_ids() -> int:

@@ -19,9 +19,28 @@ class TestKeyboards(unittest.TestCase):
         ]
         kb = keyboards.make_history_pagination_keyboard(1, 2, page_videos)
         self.assertIsNotNone(kb.keyboard)
-        callbacks = [btn.callback_data for row in kb.keyboard for btn in row]
-        self.assertIn("adm:vshow:7111222333:1", callbacks)
+        callbacks = [btn.callback_data for row in kb.keyboard for btn in row if btn.callback_data]
+        self.assertIn("adm:show:7111222333", callbacks)
+        self.assertIn("status:7111222333", callbacks)
         self.assertIn("adm:hist:2", callbacks)
+
+    def test_video_keyboard(self):
+        kb = keyboards.make_video_keyboard("7699399848038466010", stream_url="https://example.com/video.mp4")
+        self.assertIsNotNone(kb.keyboard)
+        callbacks = [btn.callback_data for row in kb.keyboard for btn in row if btn.callback_data]
+        urls = [btn.url for row in kb.keyboard for btn in row if btn.url]
+        self.assertIn("audio:7699399848038466010", callbacks)
+        self.assertIn("status:7699399848038466010", callbacks)
+        self.assertIn("https://example.com/video.mp4", urls)
+        self.assertIn("https://www.douyin.com/video/7699399848038466010", urls)
+
+    def test_album_keyboard(self):
+        kb = keyboards.make_album_keyboard("7699399848038466011")
+        self.assertIsNotNone(kb.keyboard)
+        callbacks = [btn.callback_data for row in kb.keyboard for btn in row if btn.callback_data]
+        urls = [btn.url for row in kb.keyboard for btn in row if btn.url]
+        self.assertIn("status:7699399848038466011", callbacks)
+        self.assertIn("https://www.douyin.com/note/7699399848038466011", urls)
 
 
 if __name__ == "__main__":

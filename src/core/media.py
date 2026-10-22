@@ -33,6 +33,64 @@ def find_ffprobe_executable() -> str | None:
     return None
 
 
+def find_ffmpeg_executable() -> str | None:
+    """Locates ffmpeg binary in standard PATH or Termux prefix."""
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+
+    if is_termux():
+        prefix = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
+        termux_ffmpeg = f"{prefix}/bin/ffmpeg"
+        if os.path.exists(termux_ffmpeg) and os.access(termux_ffmpeg, os.X_OK):
+            return termux_ffmpeg
+
+    return None
+
+
+def extract_audio_from_video(source_path_or_url: str | Path, output_path: str | Path, is_url: bool = False) -> bool:
+    """
+    Extracts high-quality MP3 audio from a local video file or remote stream URL using ffmpeg.
+    """
+    ffmpeg_bin = find_ffmpeg_executable()
+    if not ffmpeg_bin:
+        logger.error("ffmpeg binary not found in PATH or Termux prefix.")
+        return False
+
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    if is_url:
+        cmd = [
+            ffmpeg_bin,
+            "-headers", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nReferer: https://www.douyin.com/\r\n",
+            "-i", str(source_path_or_url),
+            "-vn", "-c:a", "libmp3lame", "-q:a", "2",
+            "-y", str(out_p.resolve())
+        ]
+    else:
+        src_p = Path(source_path_or_url)
+        if not src_p.exists():
+            logger.error(f"Source video file not found: {src_p}")
+            return False
+        cmd = [
+            ffmpeg_bin,
+            "-i", str(src_p.resolve()),
+            "-vn", "-c:a", "libmp3lame", "-q:a", "2",
+            "-y", str(out_p.resolve())
+        ]
+
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+        if res.returncode == 0 and out_p.exists() and out_p.stat().st_size > 0:
+            return True
+        logger.error(f"ffmpeg audio extraction failed (code {res.returncode}): {res.stderr.decode('utf-8', errors='ignore')[:200]}")
+        return False
+    except Exception as e:
+        logger.error(f"ffmpeg extraction exception: {e}")
+        return False
+
+
 def extract_media_info(filepath: Path | str) -> dict:
     """
     Extracts stream metadata (width, height, duration, codec, bitrate, quality) using ffprobe.
