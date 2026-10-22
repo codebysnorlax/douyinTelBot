@@ -1,0 +1,23 @@
+# Sensitive configuration & credentials
+config.json
+cookies.txt
+.env
+
+# Database
+*.db
+
+# Downloaded media
+downloads/*
+!downloads/.gitkeep
+
+# Python cache & virtual environment
+__pycache__/
+*.py[cod]
+venv/
+
+# Local test dumps & archives
+test_*.html
+*.zip
+
+# Logs
+*.log

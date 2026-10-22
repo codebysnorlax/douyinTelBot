@@ -1,0 +1,6 @@
+{
+  "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",
+  "admin_id": 0,
+  "keep_local_copy": false,
+  "douyin_cookie": ""
+}
