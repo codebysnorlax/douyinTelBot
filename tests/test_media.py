@@ -40,5 +40,17 @@ class TestMedia(unittest.TestCase):
                         self.assertEqual(info["quality"], "1080p FHD")
 
 
+    def test_create_slideshow_video_mocked(self):
+        with patch("src.core.media.find_ffmpeg_executable", return_value="/usr/bin/ffmpeg"):
+            with patch("pathlib.Path.exists", return_value=True):
+                with patch("pathlib.Path.stat") as mock_stat:
+                    mock_stat.return_value.st_size = 10000
+                    with patch("subprocess.run") as mock_run:
+                        mock_run.return_value = MagicMock(returncode=0)
+                        success = media.create_slideshow_video(["img1.jpg", "img2.jpg"], "audio.mp3", "out.mp4")
+                        self.assertTrue(success)
+                        self.assertTrue(mock_run.called)
+
+
 if __name__ == "__main__":
     unittest.main()

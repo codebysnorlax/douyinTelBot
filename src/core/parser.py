@@ -17,6 +17,11 @@ MOBILE_UA = (
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
 )
 
+_resolver_session = requests.Session()
+_adapter = requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=1)
+_resolver_session.mount("https://", _adapter)
+_resolver_session.mount("http://", _adapter)
+
 
 def extract_url(text: str) -> str | None:
     """Extracts a Douyin, iesdouyin, or tiktok share URL from arbitrary text."""
@@ -50,7 +55,7 @@ def resolve_post_info(url: str) -> tuple[str | None, str]:
     # 3. Follow redirect with mobile UA and allow_redirects=False for instant 302 location check
     headers = {"User-Agent": MOBILE_UA}
     try:
-        resp = requests.get(url, headers=headers, allow_redirects=False, timeout=6)
+        resp = _resolver_session.get(url, headers=headers, allow_redirects=False, timeout=5)
         loc = resp.headers.get("Location", "")
         if loc:
             c_type = "note" if "/note" in loc else "video"
@@ -68,7 +73,7 @@ def resolve_post_info(url: str) -> tuple[str | None, str]:
 
     # 4. Fallback to GET with redirects allowed
     try:
-        resp = requests.get(url, headers=headers, allow_redirects=True, timeout=8, stream=True)
+        resp = _resolver_session.get(url, headers=headers, allow_redirects=True, timeout=6, stream=True)
         final_url = resp.url
         c_type = "note" if "/note" in final_url else "video"
         m = re.search(r'[0-9]{15,21}', final_url)

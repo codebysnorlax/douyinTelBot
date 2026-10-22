@@ -130,6 +130,44 @@ class TestHandlers(unittest.TestCase):
             text = args[1]
             self.assertIn("Server Error Logs", text)
 
+    @patch("src.storage.db.get_cached_video")
+    def test_slideshow_callback_cached(self, mock_get_video):
+        mock_get_video.return_value = {
+            "video_id": "7699207823171383269",
+            "title": "Album Slideshow",
+            "telegram_slideshow_id": "BAACAgIAAxkBAAslideshow..."
+        }
+        call = MagicMock()
+        call.id = "cb_slide"
+        call.data = "slideshow:7699207823171383269"
+        call.from_user.id = 12345
+        call.message.chat.id = 12345
+
+        with patch.object(self.bot, "answer_callback_query"):
+            with patch.object(self.bot, "send_video") as mock_send_video:
+                self.bot.process_new_callback_query([call])
+                self.assertTrue(mock_send_video.called)
+                args, kwargs = mock_send_video.call_args
+                self.assertEqual(kwargs.get("video"), "BAACAgIAAxkBAAslideshow...")
+
+    def test_fast_url_acknowledgment(self):
+        msg = MagicMock()
+        msg.text = "7.22 03/24 l@G.jK 08/04 怎么说？ https://v.douyin.com/2SH2hnE6wRY/ 复制此链接"
+        msg.content_type = "text"
+        msg.from_user.id = 12345
+        msg.from_user.username = "fast_user"
+        msg.from_user.first_name = "Fast"
+        msg.from_user.last_name = "User"
+        msg.chat.id = 12345
+
+        with patch("src.system.queue.queue_manager.submit_task", return_value=1):
+            with patch.object(self.bot, "reply_to") as mock_reply:
+                mock_reply.return_value = MagicMock(message_id=999)
+                self.bot.process_new_messages([msg])
+                self.assertTrue(mock_reply.called)
+                reply_text = mock_reply.call_args[0][1]
+                self.assertIn("Got the URL", reply_text)
+
 
 if __name__ == "__main__":
     unittest.main()

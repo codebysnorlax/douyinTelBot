@@ -220,9 +220,6 @@ def register_handlers(bot: TeleBot, config: dict):
     # 6. Douyin URL & General Message Processor
     @bot.message_handler(func=lambda msg: True)
     def handle_message(message: types.Message):
-        user = message.from_user
-        db.upsert_user(user.id, user.username, user.first_name, user.last_name)
-
         url = parser.extract_url(message.text)
         if not url:
             if message.chat.type == "private":
@@ -234,12 +231,26 @@ def register_handlers(bot: TeleBot, config: dict):
             return
 
         chat_id = message.chat.id
-        status_msg = bot.reply_to(message, "Queued task. Connecting to Douyin...", parse_mode="HTML")
+        # Instant acknowledgment - fastest response to user link input
+        status_msg = bot.reply_to(message, "⚡ <b>Got the URL! Fetching media...</b>", parse_mode="HTML")
+        try:
+            bot.send_chat_action(chat_id, "upload_document")
+        except Exception:
+            pass
+
+        user = message.from_user
+        # Non-blocking user upsert
+        import threading
+        threading.Thread(
+            target=db.upsert_user,
+            args=(user.id, user.username, user.first_name, user.last_name),
+            daemon=True
+        ).start()
 
         def progress_callback(update_text: str):
             try:
                 bot.edit_message_text(
-                    f"{update_text}",
+                    f"⚡ <b>{update_text}</b>",
                     chat_id=chat_id,
                     message_id=status_msg.message_id,
                     parse_mode="HTML"
@@ -659,5 +670,113 @@ def register_handlers(bot: TeleBot, config: dict):
                     chat_id=chat_id,
                     message_id=status_msg.message_id
                 )
+            except Exception:
+                pass
+
+    @bot.callback_query_handler(func=lambda call: call.data.startswith("slideshow:"))
+    def handle_slideshow_callback(call: types.CallbackQuery):
+        """Compiles album images and companion audio into an MP4 slideshow video on-demand."""
+        vid = call.data.split(":", 1)[1]
+        chat_id = call.message.chat.id
+        info = db.get_cached_video(vid) or {}
+
+        # 1. Instant Cache: Check if telegram_slideshow_id exists
+        if info.get("telegram_slideshow_id"):
+            try:
+                bot.answer_callback_query(call.id, text="Delivering cached video slideshow...")
+                raw_title = info.get("title") or f"Douyin_{vid}"
+                clean_title = strip_emojis(raw_title).strip()
+                video_markup = keyboards.make_video_keyboard(vid, stream_url=info.get("url", ""))
+                bot.send_video(
+                    chat_id=chat_id,
+                    video=info["telegram_slideshow_id"],
+                    caption=f"<b>{clean_title}</b>\n\n• <i>Rendered from Photo Album & Companion Audio</i>",
+                    parse_mode="HTML",
+                    reply_markup=video_markup
+                )
+                log_cache(f"Delivered cached video slideshow for {vid} to chat {chat_id}.")
+                return
+            except Exception as e:
+                log_warning(f"Cached slideshow_id expired: {e}")
+
+        # 2. Render slideshow on-demand
+        bot.answer_callback_query(call.id, text="Rendering video slideshow...")
+        status_msg = bot.send_message(chat_id, "🎬 <b>Rendering video slideshow with music...</b>", parse_mode="HTML")
+
+        target_dir = paths.get_downloads_dir()
+        output_mp4 = target_dir / f"douyin_{vid}_slideshow.mp4"
+        audio_path = target_dir / f"douyin_{vid}.mp3"
+
+        # Find existing image files on disk, or download if purged
+        image_files = sorted(list(target_dir.glob(f"douyin_{vid}_img_*.jpg")))
+
+        try:
+            if not image_files or not audio_path.exists():
+                from src.core import engine
+                result = engine.download_douyin(f"https://www.douyin.com/note/{vid}")
+                if result.get("images"):
+                    image_files = [Path(p) for p in result["images"]]
+                if result.get("audio_path"):
+                    audio_path = Path(result["audio_path"])
+
+            if not image_files:
+                bot.edit_message_text("Unable to find photos for slideshow generation.", chat_id=chat_id, message_id=status_msg.message_id)
+                return
+
+            with terminal_step(f"Rendering video slideshow for album {vid} via FFMPEG...", tag=TAG_FFMPEG) as step:
+                success = media.create_slideshow_video(
+                    image_paths=image_files,
+                    audio_path=audio_path if audio_path.exists() else None,
+                    output_path=output_mp4,
+                    seconds_per_image=2.5
+                )
+                if success:
+                    step.complete(f"Compiled video slideshow for {vid}", tag=TAG_SUCCESS)
+
+            if not success or not output_mp4.exists():
+                bot.edit_message_text("Failed to compile video slideshow.", chat_id=chat_id, message_id=status_msg.message_id)
+                return
+
+            raw_title = info.get("title") or f"Douyin_{vid}"
+            clean_title = strip_emojis(raw_title).strip()
+            video_markup = keyboards.make_video_keyboard(vid, stream_url=info.get("url", ""))
+
+            with terminal_step(f"Uploading slideshow video ({output_mp4.stat().st_size/(1024*1024):.2f} MB)...", tag=TAG_UPLOAD) as step:
+                with open(output_mp4, "rb") as vf:
+                    sent = bot.send_video(
+                        chat_id=chat_id,
+                        video=vf,
+                        caption=f"<b>{clean_title}</b>\n\n• <i>Rendered from Photo Album & Companion Audio</i>",
+                        parse_mode="HTML",
+                        reply_markup=video_markup
+                    )
+                if sent.video:
+                    db.update_telegram_slideshow_id(vid, sent.video.file_id)
+                    log_cache(f"Cached telegram_slideshow_id: {sent.video.file_id[:25]}... for {vid}")
+                step.complete(f"Delivered slideshow video for {vid} to chat {chat_id}.", tag=TAG_SUCCESS)
+
+            try:
+                bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+            except Exception:
+                pass
+
+            if not keep_local_copy and output_mp4.exists():
+                try:
+                    output_mp4.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        except Exception as e:
+            log_error(f"Slideshow generation failure: {e}")
+            errors_db.record_error(
+                error_type="SlideshowRenderError",
+                message=str(e),
+                traceback_str=traceback.format_exc(),
+                module="slideshow_callback",
+                user_id=call.from_user.id,
+                video_id=vid
+            )
+            try:
+                bot.edit_message_text(f"Slideshow rendering failed: {e}", chat_id=chat_id, message_id=status_msg.message_id)
             except Exception:
                 pass

@@ -105,6 +105,10 @@ def make_video_keyboard(vid: str, stream_url: str = "") -> types.InlineKeyboardM
 def make_album_keyboard(vid: str) -> types.InlineKeyboardMarkup:
     """Creates the interactive inline buttons for photo albums."""
     markup = types.InlineKeyboardMarkup()
+    btn_slideshow = types.InlineKeyboardButton(
+        text="🎬 Video Slideshow",
+        callback_data=f"slideshow:{vid}"
+    )
     btn_status = types.InlineKeyboardButton(
         text="Check duplicate & banned status",
         callback_data=f"status:{vid}"
@@ -112,6 +116,7 @@ def make_album_keyboard(vid: str) -> types.InlineKeyboardMarkup:
     origin_url = f"https://www.douyin.com/note/{vid}"
     btn_origin = types.InlineKeyboardButton(text="Origin URL", url=origin_url)
 
+    markup.row(btn_slideshow)
     markup.row(btn_status)
     markup.row(btn_origin)
     return markup

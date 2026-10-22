@@ -68,6 +68,7 @@ def init_db():
             # Dynamic migrations for schema additions
             migrations = [
                 ("telegram_audio_id", "TEXT"),
+                ("telegram_slideshow_id", "TEXT"),
                 ("width", "INTEGER DEFAULT 0"),
                 ("height", "INTEGER DEFAULT 0"),
                 ("duration", "REAL DEFAULT 0"),
@@ -181,6 +182,18 @@ def update_telegram_audio_id(video_id: str, audio_id: str):
             SET telegram_audio_id = ?, updated_at = ?
             WHERE video_id = ?;
             """, (audio_id, now, video_id))
+
+
+def update_telegram_slideshow_id(video_id: str, file_id: str):
+    """Caches Telegram file_id of compiled MP4 slideshow video for instant future delivery."""
+    now = datetime.now().isoformat()
+    with _lock:
+        with get_connection() as conn:
+            conn.execute("""
+            UPDATE videos
+            SET telegram_slideshow_id = ?, updated_at = ?
+            WHERE video_id = ?;
+            """, (file_id, now, video_id))
 
 
 def record_download(user_id: int, video_id: str, status: str = "completed"):

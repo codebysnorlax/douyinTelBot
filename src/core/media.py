@@ -187,3 +187,93 @@ def extract_media_info(filepath: Path | str) -> dict:
     except Exception as e:
         logger.debug(f"ffprobe extraction notice for {filepath}: {e}")
         return defaults
+
+
+def create_slideshow_video(
+    image_paths: list[str | Path],
+    audio_path: str | Path | None,
+    output_path: str | Path,
+    seconds_per_image: float = 2.5
+) -> bool:
+    """
+    Compiles a sequence of images and optional companion audio into an MP4 video slideshow using ffmpeg.
+    Cycles through images to match the audio duration smoothly.
+    """
+    import math
+
+    ffmpeg_bin = find_ffmpeg_executable()
+    if not ffmpeg_bin:
+        logger.error("ffmpeg binary not found for slideshow generation.")
+        return False
+
+    valid_images = [Path(p).resolve() for p in image_paths if Path(p).exists()]
+    if not valid_images:
+        logger.error("No valid images provided for slideshow generation.")
+        return False
+
+    out_p = Path(output_path).resolve()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    # Calculate audio duration if available
+    audio_dur = 0.0
+    has_audio = False
+    if audio_path:
+        a_p = Path(audio_path).resolve()
+        if a_p.exists():
+            has_audio = True
+            ainfo = extract_media_info(a_p)
+            audio_dur = ainfo.get("duration", 0.0)
+
+    # Determine image loop count to cover audio duration
+    img_dur = max(1.5, seconds_per_image)
+    cycle_dur = len(valid_images) * img_dur
+    loops = 1
+    if has_audio and audio_dur > 0 and cycle_dur > 0:
+        loops = max(1, math.ceil(audio_dur / cycle_dur))
+
+    # Build ffmpeg concat list
+    concat_lines = []
+    for _ in range(loops):
+        for img in valid_images:
+            concat_lines.append(f"file '{img}'")
+            concat_lines.append(f"duration {img_dur:.2f}")
+    concat_lines.append(f"file '{valid_images[-1]}'")
+
+    concat_file = out_p.parent / f"concat_{out_p.stem}.txt"
+    try:
+        concat_file.write_text("\n".join(concat_lines), encoding="utf-8")
+
+        cmd = [
+            ffmpeg_bin, "-y",
+            "-f", "concat", "-safe", "0",
+            "-i", str(concat_file)
+        ]
+
+        if has_audio:
+            cmd.extend(["-i", str(Path(audio_path).resolve())])
+
+        cmd.extend([
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-r", "25"
+        ])
+
+        if has_audio:
+            cmd.extend(["-c:a", "aac", "-shortest"])
+
+        cmd.append(str(out_p))
+
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+        if res.returncode == 0 and out_p.exists() and out_p.stat().st_size > 0:
+            return True
+        logger.error(f"ffmpeg slideshow failed (code {res.returncode}): {res.stderr.decode('utf-8', errors='ignore')[:300]}")
+        return False
+    except Exception as e:
+        logger.error(f"ffmpeg slideshow generation error: {e}")
+        return False
+    finally:
+        if concat_file.exists():
+            try:
+                concat_file.unlink()
+            except Exception:
+                pass
