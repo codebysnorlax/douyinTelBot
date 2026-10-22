@@ -1,21 +1,21 @@
 """
 Worker Queue & Concurrency Manager
-Handles parallel download jobs, prevents mobile OOM on Termux,
-and deduplicates in-flight and cached video requests.
+Handles parallel download jobs, in-flight request deduplication,
+and dynamic worker scaling based on platform memory limits.
 """
 
 import time
 import queue
 import threading
-from typing import Callable
+from typing import Callable, Any
 from dataclasses import dataclass
 
-import database
-from terminal_ui import (
+from src.system import env
+from src.system.ui import (
     log_info, log_queue, log_cache, log_success, log_error,
     log_fetch, log_download, log_upload, log_sqlite, strip_emojis
 )
-import douyin_core
+from src.storage import db
 
 
 @dataclass
@@ -24,7 +24,7 @@ class DownloadTask:
     raw_text: str
     callback: Callable[[dict | None, str | None], None]
     progress_callback: Callable[[str], None]
-    created_at: float = None
+    created_at: float | None = None
 
     def __post_init__(self):
         if self.created_at is None:
@@ -33,24 +33,37 @@ class DownloadTask:
 
 class TaskQueueManager:
     """
-    Manages task queueing, deduplication, and concurrent processing.
+    Manages task queueing, deduplication, and worker concurrency.
+    Dynamically sizes workers according to system memory and platform limits.
     """
-    def __init__(self, max_workers: int = 1):
-        self.max_workers = max_workers
+    def __init__(self, max_workers: int | None = None):
+        self.max_workers = max_workers or env.get_recommended_workers()
         self._queue = queue.Queue()
         self._in_flight: dict[str, list[DownloadTask]] = {}
         self._lock = threading.Lock()
-        self._threads = []
+        self._threads: list[threading.Thread] = []
         self._running = False
+        self._downloader: Callable[[str, Any], dict] | None = None
+
+    def set_downloader(self, downloader_fn: Callable[[str, Any], dict]):
+        """Sets the downloader function to invoke for processing tasks."""
+        self._downloader = downloader_fn
 
     def start(self):
-        """Starts worker threads."""
-        self._running = True
-        for i in range(self.max_workers):
-            t = threading.Thread(target=self._worker_loop, name=f"Worker-{i+1}", daemon=True)
-            t.start()
-            self._threads.append(t)
-        log_info(f"Worker queue initialized with {self.max_workers} concurrent worker(s).")
+        """Starts worker threads if not already running."""
+        with self._lock:
+            if self._running:
+                return
+            self._running = True
+            for i in range(self.max_workers):
+                t = threading.Thread(target=self._worker_loop, name=f"Worker-{i+1}", daemon=True)
+                t.start()
+                self._threads.append(t)
+            log_info(f"Worker queue initialized with {self.max_workers} concurrent worker(s) [{env.get_platform_name()}].")
+
+    def stop(self):
+        """Signals worker threads to stop."""
+        self._running = False
 
     def get_stats(self) -> dict:
         """Returns real-time queue and worker execution metrics."""
@@ -64,27 +77,32 @@ class TaskQueueManager:
             "in_flight_users": in_flight_users,
         }
 
-    def submit_task(self, task: DownloadTask) -> int:
+    def submit_task(self, task: DownloadTask, parser_extract_url=None, parser_resolve_id=None) -> int:
         """
-        Submits a task.
-        Checks for cached records or active in-flight requests.
+        Submits a download task with database and in-flight deduplication.
         Returns the queue position (0 if executing immediately or cached).
         """
-        url = douyin_core.extract_url(task.raw_text)
+        # Lazy imports if not passed
+        if parser_extract_url is None or parser_resolve_id is None:
+            from src.core import parser
+            parser_extract_url = parser.extract_url
+            parser_resolve_id = parser.resolve_video_id
+
+        url = parser_extract_url(task.raw_text)
         if not url:
             task.callback(None, "Invalid Douyin URL found in text.")
             return 0
 
-        # Fast video ID resolution
+        # Video ID resolution
         log_fetch(f"Resolving video ID from target URL: {url}")
-        vid = douyin_core.resolve_video_id(url)
+        vid = parser_resolve_id(url)
         if not vid:
             vid = "unknown"
         else:
             log_fetch(f"Resolved video ID: {vid} for target: {url}")
 
         # 1. Check SQLite Cache for instant deduplication
-        cached = database.get_cached_video(vid)
+        cached = db.get_cached_video(vid)
         if cached and cached.get("telegram_file_id"):
             log_cache(f"Cache HIT [SQLite] video_id: {vid} -> Telegram file_id: {cached['telegram_file_id'][:25]}...")
             is_album = cached.get("format") == "Photo Album" or cached["telegram_file_id"].startswith("{")
@@ -140,8 +158,7 @@ class TaskQueueManager:
         start_time = time.time()
         log_download(f"[{worker_name}] Starting task execution for video ID: {vid} (User ID: {task.user_id})")
 
-        # Broadcast progress updates
-        def notify_all(step_name: str, detail_msg: str):
+        def notify_all(detail_msg: str):
             with self._lock:
                 tasks_to_notify = self._in_flight.get(vid, [task])
             for t in tasks_to_notify:
@@ -154,48 +171,31 @@ class TaskQueueManager:
             def progress_hook(step, msg):
                 short_map = {
                     "resolving": "Resolving video details...",
-                    "opening": "Connecting to high-speed stream...",
-                    "downloading": "Downloading HD video...",
-                    "uploading": "Sending video to chat..."
+                    "opening": "Connecting to stream...",
+                    "downloading": "Downloading HD media...",
+                    "uploading": "Sending media to chat..."
                 }
                 display_msg = short_map.get(step.lower(), f"{step.capitalize()}...")
+                notify_all(display_msg)
 
-                # Detailed technical logging in server terminal
-                if step.lower() == "resolving":
-                    log_fetch(f"[{worker_name}] Resolving stream endpoints for video {vid}")
-                elif step.lower() == "opening":
-                    log_fetch(f"[{worker_name}] Connecting to Douyin CDN backend (video: {vid})")
-                elif step.lower() == "downloading":
-                    log_download(f"[{worker_name}] Streaming video chunks from CDN...")
-                elif step.lower() == "uploading":
-                    log_upload(f"[{worker_name}] Uploading video stream to Telegram client...")
-                else:
-                    log_info(f"[{worker_name}] {display_msg}")
+            if not self._downloader:
+                from src.core import engine
+                self._downloader = engine.download_douyin
 
-                notify_all(step, display_msg)
-
-            result = douyin_core.download_douyin(
-                task.raw_text,
-                progress_hook=progress_hook
-            )
+            result = self._downloader(task.raw_text, progress_hook=progress_hook)
 
             resolved_vid = result["id"]
             filesize = result.get('filesize', 0)
             size_mb = filesize / (1024 * 1024)
             elapsed = time.time() - start_time
-            filepath = result.get("filepath", "")
 
             is_album = result.get("type") == "album"
             label = "Album" if is_album else "Video"
-            log_success(f"[{worker_name}] {label} {resolved_vid} saved in {elapsed:.2f}s | Size: {size_mb:.2f} MB ({filesize:,} bytes)")
-            if not is_album:
-                log_download(f"[{worker_name}] Output file: {filepath}")
-            else:
-                log_download(f"[{worker_name}] Output: {len(result.get('images', []))} photos + audio track")
+            log_success(f"[{worker_name}] {label} {resolved_vid} saved in {elapsed:.2f}s | Size: {size_mb:.2f} MB")
 
-            # Record in SQLite database (sanitized without emojis)
+            # Record in SQLite database
             clean_title = strip_emojis(result.get("title", "")).strip()
-            database.record_video(
+            db.record_video(
                 video_id=resolved_vid,
                 url=result.get("stream_url", ""),
                 title=clean_title,
@@ -233,7 +233,5 @@ class TaskQueueManager:
                     pass
 
 
-# Determine concurrency based on environment (1 on mobile/Termux to avoid OOM, 2 on desktop)
-default_workers = 1 if douyin_core.is_termux() else 2
-queue_manager = TaskQueueManager(max_workers=default_workers)
-queue_manager.start()
+# Global singleton instance (auto-detected concurrency)
+queue_manager = TaskQueueManager()

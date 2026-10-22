@@ -23,5 +23,5 @@ rsync -avz --progress \
 echo "Sync finished. SSH into Termux to start:"
 echo "  ssh -p $TARGET_PORT $TARGET_USER@$TARGET_HOST"
 echo "  cd $TARGET_DIR"
-echo "  ./setup_termux.sh"
-echo "  ./run_bot.sh"
+echo "  ./setup.sh"
+echo "  ./run.sh"

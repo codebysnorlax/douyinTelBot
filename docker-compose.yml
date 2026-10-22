@@ -1,0 +1,18 @@
+version: "3.8"
+
+services:
+  douyin-bot:
+    build: .
+    container_name: douyin-bot
+    restart: unless-stopped
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - ADMIN_ID=${ADMIN_ID:-5442726683}
+      - DOUYIN_COOKIE=${DOUYIN_COOKIE:-}
+      - KEEP_LOCAL_COPY=false
+      - DATA_DIR=/data
+    volumes:
+      - douyin-data:/data
+
+volumes:
+  douyin-data:

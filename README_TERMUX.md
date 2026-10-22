@@ -1,84 +1,51 @@
-# Douyin Downloader & Telegram Bot (Termux & Linux)
+# Douyin Bot for Android Termux (Nokia 6.1 Plus / aarch64)
 
-A high-performance Douyin video downloader and Telegram bot engineered specifically for mobile servers (**Termux on Android**) and standard Linux servers.
-
----
-
-## Key Features
-
-- **SQLite Database (`douyin_bot.db`):**
-  - Tracks user activity, download logs, and video metadata.
-  - WAL (Write-Ahead Logging) mode enabled for high-concurrency read/write operations without table locking.
-- **Deduplication Engine:**
-  - **Local Deduplication:** Checks SQLite for existing downloads before starting browser automation.
-  - **Telegram File ID Caching:** When a video is uploaded once to Telegram, its unique `file_id` is cached in SQLite. Future requests for the same video by any user are delivered instantly in under 0.5s without re-downloading or re-uploading, saving mobile bandwidth and battery.
-  - **In-Flight Task Merging:** If multiple users request the exact same video concurrently, the downloader merges the requests into a single worker process instead of launching duplicate browsers.
-- **Worker Queue & Memory Management (Termux OOM Protection):**
-  - Mobile devices have constrained RAM and no `/dev/shm`. The worker queue processes tasks in a controlled pool (default 1 worker on Termux, 2 on desktop) to prevent Android from killing the app due to Out-Of-Memory (OOM).
-- **Clean Terminal UI (Strictly No Emojis):**
-  - ANSI color-coded tags: `[INFO]`, `[QUEUE]`, `[CACHE]`, `[SUCCESS]`, `[ERROR]`.
-  - Smooth terminal spinner animation running on a daemon thread to monitor progress.
-- **Automated Mobile Storage Cleanup:**
-  - Temporary video files are automatically deleted after successful delivery to preserve limited phone storage.
+Engineered specifically for low-resource mobile servers running in Termux on Android 10+.
 
 ---
 
-## Termux (Android) Setup
+## Zero-Browser Architecture (OOM-Safe)
+
+Previous versions required running Chromium and Playwright in Termux, which frequently crashed due to Android's Low-Memory Killer (OOM).
+
+This refactored engine runs **100% browser-free** on Termux:
+- **Tier 0:** Fast Mobile API & SSR parser (sub-second, lightweight HTTP).
+- **Tier 1:** Native `yt-dlp` stream extraction (~50MB RAM).
+- Chromium and Playwright packages are **never needed or launched**.
+
+---
+
+## Termux Setup (Fast & Simple)
 
 ### 1. Install System Packages
-Open Termux on Android and run:
+Open Termux on your phone and run:
 ```bash
 pkg update && pkg upgrade -y
-pkg install python git ffmpeg -y
+pkg install -y python ffmpeg sqlite termux-api
 termux-setup-storage
 ```
 
-### 2. Install Python Dependencies
+### 2. Setup & Install Bot
+In your bot directory:
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+./setup.sh
 ```
 
-### 3. Telegram Bot Token Setup
-1. Message [@BotFather](https://t.me/BotFather) on Telegram and create a new bot with `/newbot`.
-2. Copy your HTTP API token.
-3. Start the bot:
+### 3. Start the Bot
 ```bash
-./start-bot-termux.sh
+./run.sh
 ```
-*(On the first launch, the bot will prompt you for the token in the terminal and save it automatically to `config.json`).*
+
+*(On the first launch, paste your Telegram Bot Token from @BotFather when prompted. It is saved automatically).*
+
+### Wake-Lock Management
+`./run.sh` automatically calls `termux-wake-lock` on startup to keep the phone's CPU awake with the screen turned off, and releases it cleanly when the bot stops.
 
 ---
 
-## Telegram Commands
-
-| Command | Action |
-|---|---|
-| *(Any Douyin link or share text)* | Downloads/retrieves and sends the video file |
-| `/status` | View server uptime, free storage, user count, and SQLite cache stats |
-| `/setcookie <cookie_string>` | Update Douyin session cookies directly from Telegram |
-| `/help` | View usage details and instructions |
-
----
-
-## Terminal CLI Usage
-
-Run standalone video downloads directly in the terminal:
-
+## Standalone Terminal Downloads
+To download videos without running the Telegram bot:
 ```bash
-./douyin-dl.sh "0.79 复制打开抖音... https://v.douyin.com/gu3EnSpAEm4/"
+./douyin-dl.sh "https://v.douyin.com/gu3EnSpAEm4/"
 ```
-
-### Output Example:
-```
-=======================================================
-             Smart Douyin Downloader                   
-=======================================================
-[INFO] Target URL: https://v.douyin.com/gu3EnSpAEm4/
-[ - ] Processing Douyin video... [DOWNLOADING] Downloading video stream...
-[SUCCESS] Download complete: 时间是来不及细算的 直到冷空气夹着回忆袭来 才发觉又是一年.
-File:     /home/snorlax/Downloads/douyin/downloads/douyin_7697251662818497131.mp4
-Size:     17.14 MB
-Video ID: 7697251662818497131
-```
+Media is automatically saved directly to `/sdcard/Download` or `~/storage/downloads`.

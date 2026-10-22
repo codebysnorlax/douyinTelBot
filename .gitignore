@@ -21,3 +21,5 @@ test_*.html
 
 # Logs
 *.log
+machine.txt
+.agents/

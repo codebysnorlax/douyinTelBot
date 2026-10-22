@@ -1,7 +1,7 @@
 """
-Terminal UI Utility Module
-Provides clean ANSI colored logging with timestamps and braille spinner animation (⣻ style).
-Optimized for small screens (Termux / mobile) without text wrapping or emojis.
+Terminal UI & ANSI Styling Module
+Provides clean ANSI colored logging with timestamps and braille spinner animation.
+Optimized for mobile / Termux screens and server consoles without emojis or word wrapping.
 """
 
 import sys
@@ -72,12 +72,12 @@ def get_term_width() -> int:
 
 
 def _format_line(tag: str, msg: str, text_color: str = "") -> str:
-    """Formats log line with a dim timestamp and colored tag with full technical detail."""
+    """Formats log line with a dim timestamp and colored tag."""
     timestamp = f"{GRAY}[{time.strftime('%H:%M:%S')}]{RESET}"
-    msg = strip_emojis(msg)
+    clean_msg = strip_emojis(msg)
     if text_color:
-        return f"{timestamp} {tag} {text_color}{msg}{RESET}"
-    return f"{timestamp} {tag} {msg}"
+        return f"{timestamp} {tag} {text_color}{clean_msg}{RESET}"
+    return f"{timestamp} {tag} {clean_msg}"
 
 
 def log_info(msg: str):
@@ -136,89 +136,42 @@ def log_ffmpeg(msg: str):
     print(_format_line(TAG_FFMPEG, msg, BLUE), flush=True)
 
 
-class Spinner:
+class TerminalSpinner:
     """
-    Classic 2x3 Braille dot spinner animation (⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏).
-    Smoothly rotates a dot along the perimeter of a 2x3 dot matrix.
-    Safely throttled in non-interactive / daemon environments to prevent log spam.
+    Minimal braille spinner running on a daemon thread.
+    Animates in terminal without emojis.
     """
-    FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    FRAMES = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
 
-    def __init__(self, message: str = "Processing...", delay: float = 0.08):
+    def __init__(self, message: str = "Processing..."):
         self.message = strip_emojis(message)
-        self.delay = delay
-        self._stop_event = threading.Event()
+        self.running = False
         self._thread = None
-        self._lock = threading.Lock()
-        self._is_tty = hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
-        self._last_logged_msg = None
 
     def _spin(self):
-        if not self._is_tty:
-            return
         idx = 0
-        while not self._stop_event.is_set():
-            with self._lock:
-                frame = self.FRAMES[idx % len(self.FRAMES)]
-                msg = self.message
-
-            cols = get_term_width()
-            max_len = max(20, min(cols - 8, 38))
-            if len(msg) > max_len:
-                msg = msg[:max_len - 3] + "..."
-
-            sys.stdout.write(f"\r\033[2K {BOLD}{CYAN}{frame}{RESET} {WHITE}{msg}{RESET}")
+        while self.running:
+            frame = self.FRAMES[idx % len(self.FRAMES)]
+            sys.stdout.write(f"\r{CYAN}[ {frame} ]{RESET} {self.message}   ")
             sys.stdout.flush()
             idx += 1
-            time.sleep(self.delay)
+            time.sleep(0.1)
+
+    def update_message(self, new_message: str):
+        self.message = strip_emojis(new_message)
 
     def start(self):
-        """Starts spinner only if interactive TTY is present."""
-        if not self._is_tty:
-            if self._last_logged_msg != self.message:
-                self._last_logged_msg = self.message
-                log_info(self.message)
-            return
-        self._stop_event.clear()
-        self._thread = threading.Thread(target=self._spin, daemon=True)
-        self._thread.start()
+        if not self.running and sys.stdout.isatty():
+            self.running = True
+            self._thread = threading.Thread(target=self._spin, daemon=True)
+            self._thread.start()
 
-    def update_text(self, new_message: str):
-        """Updates spinner text safely."""
-        clean = strip_emojis(new_message)
-        with self._lock:
-            self.message = clean
-        if not self._is_tty:
-            if self._last_logged_msg != clean:
-                self._last_logged_msg = clean
-                log_info(clean)
-
-    def stop(self):
-        """Stops the spinner and clears line."""
-        if self._thread and self._thread.is_alive():
-            self._stop_event.set()
-            self._thread.join()
-            sys.stdout.write("\r\033[2K")
+    def stop(self, final_msg: str | None = None):
+        if self.running:
+            self.running = False
+            if self._thread:
+                self._thread.join(timeout=0.3)
+            sys.stdout.write("\r\033[K")
             sys.stdout.flush()
-
-    def succeed(self, final_msg: str):
-        """Stops the spinner and prints a green success line."""
-        self.stop()
-        log_success(final_msg)
-
-    def fail(self, final_msg: str):
-        """Stops the spinner and prints a red error line."""
-        self.stop()
-        log_error(final_msg)
-
-    def __enter__(self):
-        self.start()
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        if exc_type and not issubclass(exc_type, (SystemExit, KeyboardInterrupt)):
-            self.fail(f"Failed: {exc_val}")
-        else:
-            self.stop()
-
-
+            if final_msg:
+                log_info(final_msg)
