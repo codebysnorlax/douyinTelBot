@@ -72,6 +72,7 @@ def setup_bot_menus(bot: TeleBot, admin_id: int):
             admin_commands = [
                 types.BotCommand("menu", "Admin Control Panel & Dashboard"),
                 types.BotCommand("history", "Download History & View Media"),
+                types.BotCommand("errors", "Server Error Logs & Tracebacks"),
                 types.BotCommand("status", "System & Server Stats"),
                 types.BotCommand("stats", "Database & User Metrics"),
                 types.BotCommand("queue", "Worker & Task Queue Status"),

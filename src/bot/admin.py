@@ -57,6 +57,9 @@ def build_admin_main_dashboard(admin_id: int) -> tuple[str, types.InlineKeyboard
     free_gb = free / (1024 ** 3)
     f_count, f_mb = get_downloads_dir_info()
 
+    from src.storage import errors_db
+    err_count = errors_db.count_errors()
+
     text = (
         "<b>Admin Control Panel</b>\n\n"
         f"• <b>Admin ID:</b> <code>{admin_id}</code>\n"
@@ -65,6 +68,7 @@ def build_admin_main_dashboard(admin_id: int) -> tuple[str, types.InlineKeyboard
         f"• <b>Storage Free:</b> {free_gb:.1f} GB ({f_count} temp files, {f_mb:.1f} MB)\n"
         f"• <b>Total Users:</b> {db_stats['total_users']}\n"
         f"• <b>Completed Deliveries:</b> {db_stats['total_completed_downloads']}\n"
+        f"• <b>Server Errors:</b> {err_count} logged\n"
         f"• <b>Worker Pool:</b> {q_stats['max_workers']} (Pending Queue: {q_stats['queue_depth']})\n\n"
         "<i>Select a section below to inspect system details:</i>"
     )
@@ -341,3 +345,79 @@ def build_admin_clean_panel() -> tuple[str, types.InlineKeyboardMarkup]:
         "Telegram cached file IDs in SQLite will remain intact for instant sharing.</i>"
     )
     return text, keyboards.make_clean_storage_keyboard()
+
+
+def build_admin_errors_panel(page: int = 1) -> tuple[str, types.InlineKeyboardMarkup]:
+    """Renders paginated list of recorded server errors from errors.db."""
+    from src.storage import errors_db
+    items, total_count, total_pages = errors_db.get_errors(page=page, page_size=5)
+
+    if not items or total_count == 0:
+        text = (
+            "<b>Server Error Logs</b>\n\n"
+            "<i>No errors recorded in database. System is completely healthy!</i>"
+        )
+        return text, keyboards.make_back_to_menu_keyboard()
+
+    cur_page = max(1, min(page, total_pages))
+    start_idx = (cur_page - 1) * 5 + 1
+    end_idx = min(start_idx + len(items) - 1, total_count)
+
+    lines = []
+    for offset_idx, err in enumerate(items, start=start_idx):
+        err_id = err["id"]
+        err_type = err.get("error_type", "Error")
+        mod = err.get("module") or "sys"
+        msg = (err.get("message") or "")[:50].replace("<", "&lt;").replace(">", "&gt;")
+        uid = err.get("user_id") or "N/A"
+        date_str = (err.get("created_at") or "")[:19].replace("T", " ")
+        lines.append(
+            f"<b>{offset_idx}. [{err_type}]</b> in <code>{mod}</code> (ID #{err_id})\n"
+            f"   <i>{msg}...</i>\n"
+            f"   User: <code>{uid}</code> | Date: {date_str}"
+        )
+
+    errors_block = "\n\n".join(lines)
+    text = (
+        f"<b>Server Error Logs</b> (Page {cur_page}/{total_pages} — Total: {total_count})\n"
+        f"<i>Showing {start_idx} to {end_idx} of {total_count} error events</i>\n\n"
+        f"{errors_block}\n\n"
+        "<i>Click below to inspect tracebacks or purge logs:</i>"
+    )
+
+    markup = keyboards.make_errors_pagination_keyboard(cur_page, total_pages, items, start_idx=start_idx)
+    return text, markup
+
+
+def build_single_error_card(error_id: int, return_page: int = 1) -> tuple[str, types.InlineKeyboardMarkup]:
+    """Renders detailed traceback and inspection view for a single error."""
+    import html
+    from src.storage import errors_db
+    err = errors_db.get_error_by_id(error_id)
+    if not err:
+        return "<b>Error Record Not Found</b>", keyboards.make_single_error_keyboard(return_page=return_page)
+
+    tb = (err.get("traceback") or "No stack traceback recorded.").strip()
+    if len(tb) > 2500:
+        tb = tb[-2500:]
+
+    safe_tb = html.escape(tb)
+    safe_msg = html.escape(err.get("message", "N/A"))
+
+    text = (
+        f"<b>Error Detail: #{err['id']} [{err.get('error_type', 'Error')}]</b>\n\n"
+        f"• <b>Module:</b> <code>{err.get('module', 'N/A')}</code>\n"
+        f"• <b>Timestamp:</b> {err.get('created_at', 'N/A')[:19].replace('T', ' ')}\n"
+        f"• <b>User ID:</b> <code>{err.get('user_id') or 'N/A'}</code>\n"
+        f"• <b>Post ID:</b> <code>{err.get('video_id') or 'N/A'}</code>\n"
+        f"• <b>Message:</b> {safe_msg}\n\n"
+        f"<b>Traceback:</b>\n<pre>{safe_tb}</pre>"
+    )
+    markup = keyboards.make_single_error_keyboard(return_page=return_page)
+    return text, markup
+
+
+def purge_all_errors() -> int:
+    """Purges all recorded server errors from errors.db."""
+    from src.storage import errors_db
+    return errors_db.clear_all_errors()

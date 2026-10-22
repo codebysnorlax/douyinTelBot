@@ -68,6 +68,16 @@ def get_db_path() -> Path:
     return get_base_data_dir() / "douyin_bot.db"
 
 
+def get_errors_db_path() -> Path:
+    """Returns the absolute path to the separate SQLite error database."""
+    env_err = os.environ.get("ERRORS_DB_PATH")
+    if env_err:
+        p = Path(env_err)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+    return get_base_data_dir() / "errors.db"
+
+
 def get_config_path() -> Path:
     """Returns the absolute path to the config.json file."""
     # Check current working dir first, then base data dir

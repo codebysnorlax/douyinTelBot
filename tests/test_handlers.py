@@ -78,6 +78,58 @@ class TestHandlers(unittest.TestCase):
             args, kwargs = mock_send_audio.call_args
             self.assertEqual(kwargs.get("audio"), "CQACAgIAAxkBAA...")
 
+    @patch("src.storage.db.get_cached_video")
+    @patch("src.storage.db.get_video_requester_details")
+    def test_status_callback_handler_admin(self, mock_requester, mock_get_video):
+        mock_get_video.return_value = {
+            "video_id": "7699399848038466010",
+            "title": "Test Video",
+            "filesize": 2694840,
+            "quality": "4K Ultra HD",
+            "format": "MP4",
+            "duration": 5.5,
+            "downloads_count": 2,
+            "telegram_file_id": "BAACAgIAAxkBAA..."
+        }
+        mock_requester.return_value = {
+            "username": "tester_vip",
+            "first_name": "VIP",
+            "user_id": 998877,
+            "created_at": "2026-10-21T20:33:26"
+        }
+
+        call = MagicMock()
+        call.id = "cb_admin"
+        call.data = "status:7699399848038466010"
+        call.from_user.id = 5442726683  # Admin ID
+        call.message.chat.id = 5442726683
+
+        with patch.object(self.bot, "answer_callback_query") as mock_answer:
+            self.bot.process_new_callback_query([call])
+            self.assertTrue(mock_answer.called)
+            args, kwargs = mock_answer.call_args
+            text = kwargs.get("text", "")
+            self.assertIn("User: @tester_vip (ID: 998877)", text)
+            self.assertIn("Date: 2026-10-21 20:33:26", text)
+            self.assertIn("Post: 7699399848038466010", text)
+            self.assertTrue(kwargs.get("show_alert", False))
+
+    @patch("src.storage.errors_db.get_errors")
+    def test_errors_command_handler(self, mock_get_errors):
+        mock_get_errors.return_value = ([], 0, 1)
+        msg = MagicMock()
+        msg.text = "/errors"
+        msg.content_type = "text"
+        msg.from_user.id = 5442726683
+        msg.chat.id = 5442726683
+
+        with patch.object(self.bot, "reply_to") as mock_reply:
+            self.bot.process_new_messages([msg])
+            self.assertTrue(mock_reply.called)
+            args, kwargs = mock_reply.call_args
+            text = args[1]
+            self.assertIn("Server Error Logs", text)
+
 
 if __name__ == "__main__":
     unittest.main()

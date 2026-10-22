@@ -5,6 +5,8 @@ cookies.txt
 
 # Database
 *.db
+*.db-shm
+*.db-wal
 
 # Downloaded media
 downloads/*

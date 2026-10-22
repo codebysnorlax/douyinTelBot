@@ -261,6 +261,37 @@ def get_top_users(limit: int = 10) -> list[dict]:
             return [dict(r) for r in rows]
 
 
+def get_video_requester_details(video_id: str, exclude_user_id: int | None = None) -> dict | None:
+    """Returns the requester user details and download timestamp for a given video."""
+    with _lock:
+        with get_connection() as conn:
+            where_clauses = ["d.video_id = ?"]
+            params = [video_id]
+            if exclude_user_id is not None:
+                where_clauses.append("d.user_id != ?")
+                params.append(exclude_user_id)
+
+            where_str = "WHERE " + " AND ".join(where_clauses)
+            row = conn.execute(f"""
+            SELECT d.user_id, d.created_at, u.username, u.first_name
+            FROM downloads d
+            LEFT JOIN users u ON d.user_id = u.user_id
+            {where_str}
+            ORDER BY d.id DESC LIMIT 1;
+            """, params).fetchone()
+
+            if not row and exclude_user_id is not None:
+                row = conn.execute("""
+                SELECT d.user_id, d.created_at, u.username, u.first_name
+                FROM downloads d
+                LEFT JOIN users u ON d.user_id = u.user_id
+                WHERE d.video_id = ?
+                ORDER BY d.id DESC LIMIT 1;
+                """, (video_id,)).fetchone()
+
+            return dict(row) if row else None
+
+
 def get_downloads_history(page: int = 1, page_size: int = 5, exclude_user_id: int | None = None) -> tuple[list[dict], int, int]:
     """
     Returns paginated download records, total count, and total pages.

@@ -42,6 +42,49 @@ class TestAdmin(unittest.TestCase):
         self.assertIn("12345", text)
         self.assertIsNotNone(markup)
 
+    @patch("src.storage.errors_db.get_errors")
+    def test_build_admin_errors_panel_empty(self, mock_get_errors):
+        mock_get_errors.return_value = ([], 0, 1)
+        text, markup = admin.build_admin_errors_panel(page=1)
+        self.assertIn("Server Error Logs", text)
+        self.assertIn("No errors recorded", text)
+        self.assertIsNotNone(markup)
+
+    @patch("src.storage.errors_db.get_errors")
+    def test_build_admin_errors_panel_with_items(self, mock_get_errors):
+        errors = [
+            {"id": 1, "error_type": "DownloadError", "module": "engine", "message": "Connection timed out", "user_id": 12345, "created_at": "2026-10-22T19:00:00"}
+        ]
+        mock_get_errors.return_value = (errors, 1, 1)
+        text, markup = admin.build_admin_errors_panel(page=1)
+        self.assertIn("Server Error Logs", text)
+        self.assertIn("DownloadError", text)
+        self.assertIn("Connection timed out", text)
+        self.assertIsNotNone(markup)
+
+    @patch("src.storage.errors_db.get_error_by_id")
+    def test_build_single_error_card(self, mock_get_err):
+        mock_get_err.return_value = {
+            "id": 1,
+            "error_type": "CriticalError",
+            "module": "worker",
+            "message": "Crash trace",
+            "traceback": "Traceback:\n  File foo.py",
+            "user_id": 12345,
+            "video_id": "7111222",
+            "created_at": "2026-10-22T19:00:00"
+        }
+        text, markup = admin.build_single_error_card(error_id=1, return_page=1)
+        self.assertIn("CriticalError", text)
+        self.assertIn("Traceback", text)
+        self.assertIsNotNone(markup)
+
+    @patch("src.storage.errors_db.clear_all_errors")
+    def test_purge_all_errors(self, mock_clear):
+        mock_clear.return_value = 5
+        count = admin.purge_all_errors()
+        self.assertEqual(count, 5)
+
 
 if __name__ == "__main__":
     unittest.main()

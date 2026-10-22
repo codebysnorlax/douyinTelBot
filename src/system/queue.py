@@ -224,6 +224,20 @@ class TaskQueueManager:
 
         except Exception as exc:
             log_error(f"Failed video {vid}: {exc}")
+            try:
+                from src.storage import errors_db
+                import traceback
+                errors_db.record_error(
+                    error_type="WorkerDownloadError",
+                    message=str(exc),
+                    traceback_str=traceback.format_exc(),
+                    module="queue_worker",
+                    user_id=task.user_id,
+                    video_id=vid
+                )
+            except Exception:
+                pass
+
             with self._lock:
                 requesters = self._in_flight.pop(vid, [task])
             for req in requesters:

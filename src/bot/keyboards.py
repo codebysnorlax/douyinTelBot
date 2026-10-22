@@ -18,7 +18,10 @@ def make_admin_main_keyboard() -> types.InlineKeyboardMarkup:
         types.InlineKeyboardButton("Download History", callback_data="adm:hist:1")
     )
     markup.row(
-        types.InlineKeyboardButton("Purge Temp Storage", callback_data="adm:clean"),
+        types.InlineKeyboardButton("Server Errors", callback_data="adm:errs:1"),
+        types.InlineKeyboardButton("Purge Temp Storage", callback_data="adm:clean")
+    )
+    markup.row(
         types.InlineKeyboardButton("Refresh Dashboard", callback_data="adm:menu")
     )
     return markup
@@ -129,6 +132,53 @@ def make_clean_storage_keyboard() -> types.InlineKeyboardMarkup:
     markup = types.InlineKeyboardMarkup()
     markup.row(
         types.InlineKeyboardButton("Execute Storage Purge", callback_data="adm:do_clean"),
+        types.InlineKeyboardButton("« Back to Menu", callback_data="adm:menu")
+    )
+    return markup
+
+
+def make_errors_pagination_keyboard(
+    current_page: int,
+    total_pages: int,
+    errors: list[dict],
+    start_idx: int = 1
+) -> types.InlineKeyboardMarkup:
+    """Builds error logs inspect buttons, pagination controls, and clear actions."""
+    markup = types.InlineKeyboardMarkup()
+
+    # Individual error inspection buttons
+    for offset_idx, err in enumerate(errors, start=start_idx):
+        err_id = err["id"]
+        err_type = err.get("error_type", "Error")[:16]
+        mod = err.get("module") or "sys"
+        btn_text = f"Detail #{offset_idx} [{err_type}] ({mod})"
+        markup.row(types.InlineKeyboardButton(btn_text, callback_data=f"adm:err_show:{err_id}:{current_page}"))
+
+    # Navigation controls: Prev, Page indicator, Next
+    nav_buttons = []
+    if current_page > 1:
+        nav_buttons.append(types.InlineKeyboardButton("« Prev", callback_data=f"adm:errs:{current_page - 1}"))
+    nav_buttons.append(types.InlineKeyboardButton(f"Page {current_page}/{total_pages}", callback_data="adm:noop"))
+    if current_page < total_pages:
+        nav_buttons.append(types.InlineKeyboardButton("Next »", callback_data=f"adm:errs:{current_page + 1}"))
+
+    if nav_buttons:
+        markup.row(*nav_buttons)
+
+    # Action row: Clear Error Logs and Refresh
+    markup.row(
+        types.InlineKeyboardButton("Clear Error Logs", callback_data="adm:err_clear"),
+        types.InlineKeyboardButton("Refresh", callback_data=f"adm:errs:{current_page}")
+    )
+    markup.row(types.InlineKeyboardButton("« Back to Menu", callback_data="adm:menu"))
+    return markup
+
+
+def make_single_error_keyboard(return_page: int = 1) -> types.InlineKeyboardMarkup:
+    """Builds navigation keyboard for error detail view."""
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton(f"« Back to Page {return_page}", callback_data=f"adm:errs:{return_page}"),
         types.InlineKeyboardButton("« Back to Menu", callback_data="adm:menu")
     )
     return markup

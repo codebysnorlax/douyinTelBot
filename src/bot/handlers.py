@@ -8,6 +8,7 @@ import json
 import time
 import html
 import logging
+import traceback
 from pathlib import Path
 from telebot import TeleBot, types
 
@@ -18,7 +19,7 @@ from src.system.ui import (
     log_info, log_success, log_warning, log_error, log_queue, log_cache,
     log_fetch, log_download, log_upload, log_cleanup, log_ffmpeg, strip_emojis
 )
-from src.storage import db, paths
+from src.storage import db, paths, errors_db
 from src.bot import admin, keyboards
 
 logger = logging.getLogger("douyin.bot.handlers")
@@ -121,6 +122,13 @@ def register_handlers(bot: TeleBot, config: dict):
         text, markup = admin.build_admin_history_panel(page=page, exclude_user_id=admin_id)
         bot.reply_to(message, text, reply_markup=markup, parse_mode="HTML")
 
+    @bot.message_handler(commands=["errors", "err", "error"])
+    def handle_admin_errors(message: types.Message):
+        if not is_admin(message.from_user.id):
+            return
+        text, markup = admin.build_admin_errors_panel(page=1)
+        bot.reply_to(message, text, reply_markup=markup, parse_mode="HTML")
+
     # 5. Callback Query Router for Admin Panels
     @bot.callback_query_handler(func=lambda call: call.data.startswith("adm:"))
     def handle_admin_callbacks(call: types.CallbackQuery):
@@ -157,6 +165,21 @@ def register_handlers(bot: TeleBot, config: dict):
         elif data == "adm:export_hist":
             bot.answer_callback_query(call.id, text="Generating full history export...")
             admin.export_history_file(bot, call.message.chat.id, exclude_user_id=admin_id)
+        elif data.startswith("adm:errs:"):
+            page = int(data.split(":")[2])
+            text, markup = admin.build_admin_errors_panel(page=page)
+            bot.edit_message_text(text, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup, parse_mode="HTML")
+            bot.answer_callback_query(call.id)
+        elif data.startswith("adm:err_show:"):
+            _, _, err_id, page = data.split(":")
+            text, markup = admin.build_single_error_card(int(err_id), return_page=int(page))
+            bot.edit_message_text(text, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup, parse_mode="HTML")
+            bot.answer_callback_query(call.id)
+        elif data == "adm:err_clear":
+            count = admin.purge_all_errors()
+            bot.answer_callback_query(call.id, f"Cleared {count} error logs.", show_alert=True)
+            text, markup = admin.build_admin_errors_panel(page=1)
+            bot.edit_message_text(text, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup, parse_mode="HTML")
         elif data.startswith("adm:vshow:"):
             _, _, vid, page = data.split(":")
             text, markup = admin.build_single_video_card(vid, return_page=int(page))
@@ -226,6 +249,12 @@ def register_handlers(bot: TeleBot, config: dict):
         def task_callback(result: dict | None, error_str: str | None):
             if error_str or not result:
                 clean_err = html.escape(error_str or "Failed to download media.")
+                errors_db.record_error(
+                    error_type="DownloadFailed",
+                    message=error_str or "Failed to download media.",
+                    module="task_callback",
+                    user_id=user.id
+                )
                 bot.edit_message_text(
                     f"<b>Download Failed</b>\n\n{clean_err}",
                     chat_id=chat_id,
@@ -282,11 +311,23 @@ def register_handlers(bot: TeleBot, config: dict):
                         bot.send_video(chat_id=chat_id, video=file_id, caption=caption, parse_mode="HTML", reply_markup=video_markup)
 
                     bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+                    try:
+                        bot.delete_message(chat_id=chat_id, message_id=message.message_id)
+                    except Exception:
+                        pass
                     db.record_download(user.id, vid, status="completed")
                     log_success(f"Cached delivery completed in {time.time() - t_send_start:.2f}s")
                     return
                 except Exception as e:
                     log_warning(f"Cached delivery failed, retrying fresh upload: {e}")
+                    errors_db.record_error(
+                        error_type="CachedDeliveryFailed",
+                        message=str(e),
+                        traceback_str=traceback.format_exc(),
+                        module="task_callback",
+                        user_id=user.id,
+                        video_id=vid
+                    )
 
             # CASE B: Fresh Photo Album
             if result.get("type") == "album":
@@ -341,6 +382,10 @@ def register_handlers(bot: TeleBot, config: dict):
                         db.update_telegram_file_id(vid, cache_payload, audio_id=audio_id)
 
                     bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+                    try:
+                        bot.delete_message(chat_id=chat_id, message_id=message.message_id)
+                    except Exception:
+                        pass
                     db.record_download(user.id, vid, status="completed")
                     log_success(f"Photo album uploaded in {time.time() - t_send_start:.2f}s")
 
@@ -360,6 +405,14 @@ def register_handlers(bot: TeleBot, config: dict):
 
                 except Exception as e:
                     log_error(f"Failed to send photo album: {e}")
+                    errors_db.record_error(
+                        error_type="SendAlbumError",
+                        message=str(e),
+                        traceback_str=traceback.format_exc(),
+                        module="task_callback",
+                        user_id=user.id,
+                        video_id=vid
+                    )
                     bot.reply_to(message, f"Failed to upload photo album: {e}")
                     return
 
@@ -399,6 +452,10 @@ def register_handlers(bot: TeleBot, config: dict):
                     log_cache(f"Saved telegram_file_id: {sent.video.file_id[:25]}... for video: {vid}")
 
                 bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+                try:
+                    bot.delete_message(chat_id=chat_id, message_id=message.message_id)
+                except Exception:
+                    pass
                 db.record_download(user.id, vid, status="completed")
                 log_success(f"Video uploaded in {time.time() - t_send_start:.2f}s")
 
@@ -411,6 +468,14 @@ def register_handlers(bot: TeleBot, config: dict):
 
             except Exception as e:
                 log_error(f"Failed to send video: {e}")
+                errors_db.record_error(
+                    error_type="SendVideoError",
+                    message=str(e),
+                    traceback_str=traceback.format_exc(),
+                    module="task_callback",
+                    user_id=user.id,
+                    video_id=vid
+                )
                 bot.reply_to(message, f"Failed to upload video: {e}")
 
         # Submit task to concurrency worker queue
@@ -450,15 +515,38 @@ def register_handlers(bot: TeleBot, config: dict):
         bitrate_str = f"{bitrate} kbps" if bitrate else "Adaptive"
         cached_file = bool(info.get("telegram_file_id"))
 
-        status_dialog = (
-            f"Post ID: {vid}\n"
-            f"Quality: {quality}\n"
-            f"Format: {fmt} ({codec})\n"
-            f"Duration: {dur_str} | Size: {size_mb:.2f} MB\n"
-            f"Bitrate: {bitrate_str}\n"
-            f"Status: Active | Banned: None\n"
-            f"Cache: {'Instant (Active)' if cached_file else 'Standard'} ({downloads}x)"
-        )
+        if is_admin(call.from_user.id):
+            # Admin view: include username, userid, date as requested
+            req = db.get_video_requester_details(vid, exclude_user_id=admin_id)
+            if req:
+                u_name = f"@{req['username']}" if req.get("username") else (req.get("first_name") or "User")
+                uid = req.get("user_id", "N/A")
+                date_str = (req.get("created_at") or "")[:19].replace("T", " ")
+            else:
+                u_name = "N/A"
+                uid = "N/A"
+                date_str = (info.get("created_at") or "")[:19].replace("T", " ")
+
+            status_dialog = (
+                f"Post: {vid}\n"
+                f"User: {u_name} (ID: {uid})\n"
+                f"Date: {date_str}\n"
+                f"Specs: {quality} | {fmt}\n"
+                f"Duration: {dur_str} | Size: {size_mb:.2f} MB\n"
+                f"Status: Active | Cache: ({downloads}x)"
+            )
+        else:
+            # Regular user view: specs without private user info
+            status_dialog = (
+                f"Post ID: {vid}\n"
+                f"Quality: {quality}\n"
+                f"Format: {fmt} ({codec})\n"
+                f"Duration: {dur_str} | Size: {size_mb:.2f} MB\n"
+                f"Bitrate: {bitrate_str}\n"
+                f"Status: Active | Banned: None\n"
+                f"Cache: {'Instant (Active)' if cached_file else 'Standard'} ({downloads}x)"
+            )
+
         if len(status_dialog) > 200:
             status_dialog = status_dialog[:197] + "..."
 
@@ -551,6 +639,14 @@ def register_handlers(bot: TeleBot, config: dict):
 
         except Exception as e:
             log_error(f"Audio extraction failure: {e}")
+            errors_db.record_error(
+                error_type="AudioExtractionError",
+                message=str(e),
+                traceback_str=traceback.format_exc(),
+                module="audio_callback",
+                user_id=call.from_user.id,
+                video_id=vid
+            )
             try:
                 bot.edit_message_text(
                     "Unable to extract audio track right now. Please try again later.",
