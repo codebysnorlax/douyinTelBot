@@ -106,7 +106,7 @@ def make_album_keyboard(vid: str) -> types.InlineKeyboardMarkup:
     """Creates the interactive inline buttons for photo albums."""
     markup = types.InlineKeyboardMarkup()
     btn_slideshow = types.InlineKeyboardButton(
-        text="🎬 Video Slideshow",
+        text="Video Slideshow",
         callback_data=f"slideshow:{vid}"
     )
     btn_status = types.InlineKeyboardButton(

@@ -192,11 +192,21 @@ def register_handlers(bot: TeleBot, config: dict):
             if cached and cached.get("telegram_file_id"):
                 file_id = cached["telegram_file_id"]
                 try:
-                    if cached.get("format") == "Photo Album" and file_id.startswith("{"):
-                        album_data = json.loads(file_id)
-                        media_group = [types.InputMediaPhoto(fid) for fid in album_data.get("images", [])]
-                        if media_group:
-                            bot.send_media_group(call.message.chat.id, media=media_group)
+                    if (cached.get("format") in ("Photo Album", "Multi-Video") or cached.get("type") in ("album", "multi_video")) and file_id.startswith("{"):
+                        payload_data = json.loads(file_id)
+                        if "videos" in payload_data:
+                            for fid in payload_data.get("videos", []):
+                                bot.send_video(call.message.chat.id, video=fid)
+                        else:
+                            img_fids = payload_data.get("images", [])
+                            chunk_size = 10
+                            chunks = [img_fids[i:i + chunk_size] for i in range(0, len(img_fids), chunk_size)]
+                            for chunk in chunks:
+                                if len(chunk) == 1:
+                                    bot.send_photo(call.message.chat.id, photo=chunk[0])
+                                else:
+                                    media_group = [types.InputMediaPhoto(fid) for fid in chunk]
+                                    bot.send_media_group(call.message.chat.id, media=media_group)
                     else:
                         bot.send_video(call.message.chat.id, video=file_id, caption=cached.get("title", ""))
                     bot.answer_callback_query(call.id, "Media resent to chat!")
@@ -232,25 +242,25 @@ def register_handlers(bot: TeleBot, config: dict):
 
         chat_id = message.chat.id
         # Instant acknowledgment - fastest response to user link input
-        status_msg = bot.reply_to(message, "⚡ <b>Got the URL! Fetching media...</b>", parse_mode="HTML")
+        status_msg = bot.reply_to(message, "<b>Got the URL! Fetching media...</b>", parse_mode="HTML")
         try:
             bot.send_chat_action(chat_id, "upload_document")
         except Exception:
             pass
 
         user = message.from_user
-        # Non-blocking user upsert
-        import threading
-        threading.Thread(
-            target=db.upsert_user,
-            args=(user.id, user.username, user.first_name, user.last_name),
-            daemon=True
-        ).start()
+        if user and hasattr(user, "id") and isinstance(user.id, int):
+            import threading
+            threading.Thread(
+                target=db.upsert_user,
+                args=(user.id, str(user.username or ""), str(user.first_name or ""), str(user.last_name or "")),
+                daemon=True
+            ).start()
 
         def progress_callback(update_text: str):
             try:
                 bot.edit_message_text(
-                    f"⚡ <b>{update_text}</b>",
+                    f"<b>{update_text}</b>",
                     chat_id=chat_id,
                     message_id=status_msg.message_id,
                     parse_mode="HTML"
@@ -295,23 +305,45 @@ def register_handlers(bot: TeleBot, config: dict):
                 file_id = result["telegram_file_id"]
                 log_cache(f"Delivering cached media [ID: {vid}] to user {user.id}")
                 try:
-                    if result.get("type") == "album" and file_id.startswith("{"):
-                        album_data = json.loads(file_id)
-                        media_group = [types.InputMediaPhoto(fid) for fid in album_data.get("images", [])]
-                        if media_group:
-                            media_group[0].caption = f"<b>{clean_title}</b>"
-                            media_group[0].parse_mode = "HTML"
-                            bot.send_media_group(chat_id=chat_id, media=media_group)
-                        album_markup = keyboards.make_album_keyboard(vid)
-                        if album_data.get("audio_id"):
-                            bot.send_audio(chat_id=chat_id, audio=album_data["audio_id"], caption="Companion Audio", reply_markup=album_markup)
+                    if file_id.startswith("{"):
+                        cached_data = json.loads(file_id)
+                        # A1: Cached Multi-Video (Live photo video clips)
+                        if "videos" in cached_data:
+                            v_fids = cached_data.get("videos", [])
+                            for idx, fid in enumerate(v_fids):
+                                v_cap = f"<b>{clean_title}</b> (Part {idx+1}/{len(v_fids)})" if idx == 0 else ""
+                                bot.send_video(chat_id=chat_id, video=fid, caption=v_cap, parse_mode="HTML")
+                            album_markup = keyboards.make_album_keyboard(vid)
+                            if cached_data.get("audio_id"):
+                                bot.send_audio(chat_id=chat_id, audio=cached_data["audio_id"], caption="Companion Audio", reply_markup=album_markup)
+                            else:
+                                bot.send_message(chat_id=chat_id, text=f"<b>Delivered {len(v_fids)} video clips</b>", parse_mode="HTML", reply_markup=album_markup)
+                        # A2: Cached Photo Album with chunking
                         else:
-                            bot.send_message(
-                                chat_id=chat_id,
-                                text=f"<b>Album delivered ({len(album_data.get('images', []))} photos)</b>",
-                                parse_mode="HTML",
-                                reply_markup=album_markup
-                            )
+                            img_fids = cached_data.get("images", [])
+                            chunk_size = 10
+                            chunks = [img_fids[i:i + chunk_size] for i in range(0, len(img_fids), chunk_size)]
+                            for chunk_idx, chunk in enumerate(chunks):
+                                if len(chunk) == 1:
+                                    c_cap = f"<b>{clean_title}</b>" if chunk_idx == 0 else ""
+                                    bot.send_photo(chat_id=chat_id, photo=chunk[0], caption=c_cap, parse_mode="HTML")
+                                else:
+                                    media_group = [types.InputMediaPhoto(fid) for fid in chunk]
+                                    if chunk_idx == 0:
+                                        media_group[0].caption = f"<b>{clean_title}</b>"
+                                        media_group[0].parse_mode = "HTML"
+                                    bot.send_media_group(chat_id=chat_id, media=media_group)
+
+                            album_markup = keyboards.make_album_keyboard(vid)
+                            if cached_data.get("audio_id"):
+                                bot.send_audio(chat_id=chat_id, audio=cached_data["audio_id"], caption="Companion Audio", reply_markup=album_markup)
+                            else:
+                                bot.send_message(
+                                    chat_id=chat_id,
+                                    text=f"<b>Album delivered ({len(img_fids)} photos)</b>",
+                                    parse_mode="HTML",
+                                    reply_markup=album_markup
+                                )
                     else:
                         caption = (
                             f"<b>{clean_title}</b>\n\n"
@@ -341,31 +373,105 @@ def register_handlers(bot: TeleBot, config: dict):
                         video_id=vid
                     )
 
-            # CASE B: Fresh Photo Album
+            # CASE B: Fresh Multi-Video (Separate video clips + Companion Audio)
+            if result.get("type") == "multi_video" and result.get("videos"):
+                videos = result.get("videos", [])
+                with terminal_step(f"Uploading {len(videos)} video clips to chat {chat_id}...", tag=TAG_UPLOAD) as step:
+                    try:
+                        video_file_ids = []
+                        for idx, v_path in enumerate(videos):
+                            v_cap = f"<b>{clean_title}</b> (Part {idx+1}/{len(videos)})" if idx == 0 else ""
+                            with open(v_path, "rb") as vf:
+                                sent_v = bot.send_video(chat_id=chat_id, video=vf, caption=v_cap, parse_mode="HTML")
+                                if sent_v.video:
+                                    video_file_ids.append(sent_v.video.file_id)
+
+                        album_markup = keyboards.make_album_keyboard(vid)
+                        audio_id = None
+                        if result.get("audio_path") and os.path.exists(result["audio_path"]):
+                            with open(result["audio_path"], "rb") as af:
+                                sent_audio = bot.send_audio(
+                                    chat_id=chat_id,
+                                    audio=af,
+                                    title=result.get("music_title", "Douyin Audio"),
+                                    performer=result.get("music_author", "Douyin"),
+                                    reply_markup=album_markup
+                                )
+                                if sent_audio.audio:
+                                    audio_id = sent_audio.audio.file_id
+                        else:
+                            bot.send_message(
+                                chat_id=chat_id,
+                                text=f"<b>Delivered {len(videos)} video clips</b>",
+                                parse_mode="HTML",
+                                reply_markup=album_markup
+                            )
+
+                        if video_file_ids:
+                            cache_payload = json.dumps({"videos": video_file_ids, "audio_id": audio_id})
+                            db.update_telegram_file_id(vid, cache_payload, audio_id=audio_id)
+
+                        bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+                        try:
+                            bot.delete_message(chat_id=chat_id, message_id=message.message_id)
+                        except Exception:
+                            pass
+                        db.record_download(user.id, vid, status="completed")
+                        step.complete(f"Multi-video clips uploaded in {time.time() - t_send_start:.2f}s", tag=TAG_SUCCESS)
+
+                        if not keep_local_copy:
+                            for v_p in videos:
+                                paths.cleanup_temp_file(v_p)
+                            if result.get("audio_path"):
+                                paths.cleanup_temp_file(result["audio_path"])
+                        return
+
+                    except Exception as e:
+                        log_error(f"Failed to send multi-video clips: {e}")
+                        errors_db.record_error(
+                            error_type="SendMultiVideoError",
+                            message=str(e),
+                            traceback_str=traceback.format_exc(),
+                            module="task_callback",
+                            user_id=user.id,
+                            video_id=vid
+                        )
+                        bot.reply_to(message, f"Failed to upload video clips: {e}")
+                        return
+
+            # CASE C: Fresh Photo Album (With 10-photo chunking for Telegram limits)
             if result.get("type") == "album":
                 images = result.get("images", [])
                 with terminal_step(f"Uploading {len(images)} photos to chat {chat_id}...", tag=TAG_UPLOAD) as step:
                     try:
-                        media_group = []
-                        open_files = []
-                        for idx, img_path in enumerate(images):
-                            f = open(img_path, "rb")
-                            open_files.append(f)
-                            input_media = types.InputMediaPhoto(f)
-                            if idx == 0:
-                                input_media.caption = f"<b>{clean_title}</b>\n\n• {len(images)} Photos"
-                                input_media.parse_mode = "HTML"
-                            media_group.append(input_media)
-
-                        sent_msgs = bot.send_media_group(chat_id=chat_id, media=media_group)
-                        for f in open_files:
-                            f.close()
-
-                        # Cache photo IDs
                         photo_file_ids = []
-                        for m in sent_msgs:
-                            if m.photo:
-                                photo_file_ids.append(m.photo[-1].file_id)
+                        chunk_size = 10
+                        chunks = [images[i:i + chunk_size] for i in range(0, len(images), chunk_size)]
+                        for chunk_idx, chunk in enumerate(chunks):
+                            if len(chunk) == 1:
+                                with open(chunk[0], "rb") as f:
+                                    caption = f"<b>{clean_title}</b>\n\n• {len(images)} Photos" if chunk_idx == 0 else ""
+                                    sent_p = bot.send_photo(chat_id=chat_id, photo=f, caption=caption, parse_mode="HTML")
+                                    if sent_p.photo:
+                                        photo_file_ids.append(sent_p.photo[-1].file_id)
+                            else:
+                                media_group = []
+                                open_files = []
+                                for idx_in_chunk, img_path in enumerate(chunk):
+                                    f = open(img_path, "rb")
+                                    open_files.append(f)
+                                    input_media = types.InputMediaPhoto(f)
+                                    if chunk_idx == 0 and idx_in_chunk == 0:
+                                        input_media.caption = f"<b>{clean_title}</b>\n\n• {len(images)} Photos"
+                                        input_media.parse_mode = "HTML"
+                                    media_group.append(input_media)
+
+                                sent_msgs = bot.send_media_group(chat_id=chat_id, media=media_group)
+                                for f in open_files:
+                                    f.close()
+                                for m in sent_msgs:
+                                    if m.photo:
+                                        photo_file_ids.append(m.photo[-1].file_id)
 
                         audio_markup = keyboards.make_album_keyboard(vid)
                         audio_id = None
@@ -404,15 +510,9 @@ def register_handlers(bot: TeleBot, config: dict):
                         # Clean local copies if configured
                         if not keep_local_copy:
                             for img_p in images:
-                                try:
-                                    os.remove(img_p)
-                                except Exception:
-                                    pass
+                                paths.cleanup_temp_file(img_p)
                             if result.get("audio_path"):
-                                try:
-                                    os.remove(result["audio_path"])
-                                except Exception:
-                                    pass
+                                paths.cleanup_temp_file(result["audio_path"])
                         return
 
                     except Exception as e:
@@ -428,7 +528,7 @@ def register_handlers(bot: TeleBot, config: dict):
                         bot.reply_to(message, f"Failed to upload photo album: {e}")
                         return
 
-            # CASE C: Fresh Video
+            # CASE D: Fresh Single Video
             filepath = result.get("filepath")
             if not filepath or not os.path.exists(filepath):
                 bot.edit_message_text("Video download failed: file not found on disk.", chat_id=chat_id, message_id=status_msg.message_id)
@@ -701,7 +801,7 @@ def register_handlers(bot: TeleBot, config: dict):
 
         # 2. Render slideshow on-demand
         bot.answer_callback_query(call.id, text="Rendering video slideshow...")
-        status_msg = bot.send_message(chat_id, "🎬 <b>Rendering video slideshow with music...</b>", parse_mode="HTML")
+        status_msg = bot.send_message(chat_id, "<b>Rendering video slideshow with music...</b>", parse_mode="HTML")
 
         target_dir = paths.get_downloads_dir()
         output_mp4 = target_dir / f"douyin_{vid}_slideshow.mp4"

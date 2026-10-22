@@ -167,6 +167,24 @@ class TestHandlers(unittest.TestCase):
                 self.assertTrue(mock_reply.called)
                 reply_text = mock_reply.call_args[0][1]
                 self.assertIn("Got the URL", reply_text)
+                self.assertNotIn("⚡", reply_text)
+
+    def test_zero_emojis_in_url_acknowledgment(self):
+        msg = MagicMock()
+        msg.text = "Check this https://v.douyin.com/2SH2hnE6wRY/"
+        msg.content_type = "text"
+        msg.from_user.id = 12345
+        msg.chat.id = 12345
+
+        with patch("src.system.queue.queue_manager.submit_task", return_value=1):
+            with patch.object(self.bot, "reply_to") as mock_reply:
+                mock_reply.return_value = MagicMock(message_id=999)
+                self.bot.process_new_messages([msg])
+                self.assertTrue(mock_reply.called)
+                reply_text = mock_reply.call_args[0][1]
+                # Strictly ensure no emojis
+                for emoji_char in ["⚡", "🎬", "🎵", "✅", "❌", "🔥"]:
+                    self.assertNotIn(emoji_char, reply_text)
 
 
 if __name__ == "__main__":

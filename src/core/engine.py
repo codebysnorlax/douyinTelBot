@@ -169,6 +169,80 @@ def download_douyin(url_or_text: str, output_path: str | Path | None = None, pro
             "bitrate": audio_bitrate
         }
 
+    # --- CASE 1.5: MULTI-VIDEO / LIVE PHOTOS NOTE ---
+    if extracted.get("type") == "multi_video" and extracted.get("video_urls"):
+        if progress_hook:
+            progress_hook("downloading", "Downloading video clips & companion audio...")
+
+        target_dir = paths.get_downloads_dir()
+        downloaded_videos = []
+        total_bytes = 0
+        req_headers = {
+            "User-Agent": DEFAULT_UA,
+            "Referer": "https://www.douyin.com/"
+        }
+
+        for idx, v_url in enumerate(extracted["video_urls"]):
+            v_path = target_dir / f"douyin_{vid}_part_{idx+1}.mp4"
+            log_http(f"GET {v_url[:65]}... (Video clip {idx+1}/{len(extracted['video_urls'])})")
+            with terminal_step(f"Downloading video clip {idx+1}/{len(extracted['video_urls'])}...", tag=TAG_DOWNLOAD) as step:
+                r_v = requests.get(v_url, headers=req_headers, stream=True, timeout=60)
+                r_v.raise_for_status()
+                with open(v_path, "wb") as f_out:
+                    for chunk in r_v.iter_content(chunk_size=32768):
+                        if chunk:
+                            f_out.write(chunk)
+                downloaded_videos.append(str(v_path.resolve()))
+                file_sz = v_path.stat().st_size
+                total_bytes += file_sz
+                step.complete(f"Saved video clip {idx+1}/{len(extracted['video_urls'])} ({file_sz/1024:.1f} KB)", tag=TAG_DOWNLOAD)
+
+        audio_path_str = None
+        audio_dur = 0.0
+        audio_bitrate = 320
+        if extracted.get("music_url"):
+            audio_path = target_dir / f"douyin_{vid}.mp3"
+            log_http(f"GET {extracted['music_url'][:65]}... (Companion Audio)")
+            with terminal_step("Downloading companion audio track...", tag=TAG_DOWNLOAD) as step:
+                try:
+                    r_a = requests.get(extracted["music_url"], headers=req_headers, timeout=30)
+                    if r_a.status_code == 200:
+                        audio_path.write_bytes(r_a.content)
+                        audio_path_str = str(audio_path.resolve())
+                        total_bytes += len(r_a.content)
+                        step.complete(f"Saved audio track: {audio_path.name}", tag=TAG_DOWNLOAD)
+                        ainfo = media.extract_media_info(audio_path)
+                        audio_dur = ainfo.get("duration", 0.0)
+                        if ainfo.get("bitrate"):
+                            audio_bitrate = ainfo["bitrate"]
+                except Exception as e:
+                    logger.warning(f"Could not download audio track: {e}")
+
+        title = extracted.get("title") or f"Douyin_{vid}"
+        log_info(
+            f"Multi-Video Specs: {len(downloaded_videos)} Clips | "
+            f"Audio ({audio_dur:.1f}s) | Total: {total_bytes/(1024*1024):.2f} MB"
+        )
+
+        return {
+            "type": "multi_video",
+            "id": vid,
+            "title": title,
+            "videos": downloaded_videos,
+            "audio_path": audio_path_str,
+            "music_title": extracted.get("music_title") or "Douyin Audio",
+            "music_author": extracted.get("music_author") or "Douyin",
+            "filesize": total_bytes,
+            "stream_url": extracted.get("stream_url") or f"https://www.douyin.com/note/{vid}",
+            "width": extracted.get("width", 0),
+            "height": extracted.get("height", 0),
+            "duration": audio_dur,
+            "quality": f"{len(downloaded_videos)} Clips",
+            "codec": "H264/AAC",
+            "format": "Multi-Video",
+            "bitrate": audio_bitrate
+        }
+
     # --- CASE 2: REGULAR VIDEO STREAM ---
     best_stream = extracted.get("stream_url")
     if not best_stream:

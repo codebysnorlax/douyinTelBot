@@ -64,6 +64,42 @@ class TestHttpFastExtractor(unittest.TestCase):
                 # Ensure it actually attempted HTTP get calls instead of aborting early
                 self.assertTrue(mock_get.called)
 
+    def test_extract_multi_video_live_photos(self):
+        sample_detail = {
+            "aweme_id": "7699207823171383269",
+            "desc": "Live photo note with 2 video clips",
+            "images": [
+                {
+                    "url_list": ["https://p3.douyinpic.com/img1.jpg"],
+                    "video": {
+                        "play_addr": {
+                            "url_list": ["https://v26.douyinvod.com/clip1.mp4"]
+                        }
+                    }
+                },
+                {
+                    "url_list": ["https://p3.douyinpic.com/img2.jpg"],
+                    "video": {
+                        "play_addr": {
+                            "url_list": ["https://v26.douyinvod.com/clip2.mp4"]
+                        }
+                    }
+                }
+            ],
+            "music": {
+                "title": "BGM Audio",
+                "author": "Creator",
+                "play_url": {"url_list": ["https://sf3-cdn-tos.douyinstatic.com/music.mp3"]}
+            }
+        }
+        res = http_fast.extract_from_detail(sample_detail)
+        self.assertIsNotNone(res)
+        self.assertEqual(res["type"], "multi_video")
+        self.assertEqual(len(res["video_urls"]), 2)
+        self.assertEqual(res["video_urls"][0], "https://v26.douyinvod.com/clip1.mp4")
+        self.assertEqual(res["video_urls"][1], "https://v26.douyinvod.com/clip2.mp4")
+        self.assertEqual(res["music_url"], "https://sf3-cdn-tos.douyinstatic.com/music.mp3")
+
 
 if __name__ == "__main__":
     unittest.main()
