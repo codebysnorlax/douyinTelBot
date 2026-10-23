@@ -130,25 +130,18 @@ class TestHandlers(unittest.TestCase):
             text = args[1]
             self.assertIn("Server Error Logs", text)
 
-    @patch("src.storage.db.get_cached_video")
-    def test_slideshow_callback_cached(self, mock_get_video):
-        mock_get_video.return_value = {
-            "video_id": "7699207823171383269",
-            "title": "Album Slideshow",
-            "telegram_slideshow_id": "BAACAgIAAxkBAAslideshow..."
-        }
+    def test_slideshow_callback_disabled(self):
         call = MagicMock()
         call.id = "cb_slide"
         call.data = "slideshow:7699207823171383269"
         call.from_user.id = 12345
         call.message.chat.id = 12345
 
-        with patch.object(self.bot, "answer_callback_query"):
-            with patch.object(self.bot, "send_video") as mock_send_video:
-                self.bot.process_new_callback_query([call])
-                self.assertTrue(mock_send_video.called)
-                args, kwargs = mock_send_video.call_args
-                self.assertEqual(kwargs.get("video"), "BAACAgIAAxkBAAslideshow...")
+        with patch.object(self.bot, "answer_callback_query") as mock_answer:
+            self.bot.process_new_callback_query([call])
+            self.assertTrue(mock_answer.called)
+            args, kwargs = mock_answer.call_args
+            self.assertIn("disabled", kwargs.get("text", "").lower())
 
     def test_fast_url_acknowledgment(self):
         msg = MagicMock()

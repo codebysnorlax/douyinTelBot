@@ -42,7 +42,7 @@ class TestKeyboards(unittest.TestCase):
         self.assertIsNotNone(kb.keyboard)
         callbacks = [btn.callback_data for row in kb.keyboard for btn in row if btn.callback_data]
         urls = [btn.url for row in kb.keyboard for btn in row if btn.url]
-        self.assertIn("slideshow:7699399848038466011", callbacks)
+        self.assertNotIn("slideshow:7699399848038466011", callbacks)
         self.assertIn("status:7699399848038466011", callbacks)
         self.assertIn("https://www.douyin.com/note/7699399848038466011", urls)
 
