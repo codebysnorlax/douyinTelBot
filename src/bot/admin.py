@@ -218,11 +218,27 @@ def deliver_media_to_admin(bot, vid: str, chat_id: int):
         if cached_file_id and str(cached_file_id).startswith("{"):
             try:
                 cdata = json.loads(cached_file_id)
-                photos = cdata.get("images") or cdata.get("photos", [])
                 audio_id = cdata.get("audio_id") or cdata.get("audio") or cached.get("telegram_audio_id")
-                if photos:
-                    media_group = [types.InputMediaPhoto(media=fid, caption=caption if i == 0 else "", parse_mode="HTML") for i, fid in enumerate(photos)]
-                    bot.send_media_group(chat_id=chat_id, media=media_group)
+                if "videos" in cdata:
+                    v_fids = cdata.get("videos", [])
+                    for idx, vfid in enumerate(v_fids):
+                        v_cap = f"<b>{safe_title}</b> (Part {idx+1}/{len(v_fids)})" if idx == 0 else ""
+                        bot.send_video(chat_id=chat_id, video=vfid, caption=v_cap, parse_mode="HTML")
+                else:
+                    photos = cdata.get("images") or cdata.get("photos", [])
+                    if photos:
+                        chunk_size = 10
+                        chunks = [photos[i:i + chunk_size] for i in range(0, len(photos), chunk_size)]
+                        for chunk_idx, chunk in enumerate(chunks):
+                            if len(chunk) == 1:
+                                c_cap = caption if chunk_idx == 0 else ""
+                                bot.send_photo(chat_id=chat_id, photo=chunk[0], caption=c_cap, parse_mode="HTML")
+                            else:
+                                media_group = [types.InputMediaPhoto(media=fid) for fid in chunk]
+                                if chunk_idx == 0:
+                                    media_group[0].caption = caption
+                                    media_group[0].parse_mode = "HTML"
+                                bot.send_media_group(chat_id=chat_id, media=media_group)
                 if audio_id:
                     bot.send_audio(chat_id=chat_id, audio=audio_id, title=safe_title, performer="Douyin", reply_markup=album_markup)
                 else:

@@ -29,6 +29,16 @@ class TestPathResolution(unittest.TestCase):
             if os.path.exists(custom_dir):
                 os.rmdir(custom_dir)
 
+    def test_cleanup_temp_file(self):
+        tmp_file = paths.get_downloads_dir() / "test_cleanup.tmp"
+        tmp_file.write_text("temporary data")
+        self.assertTrue(tmp_file.exists())
+        res = paths.cleanup_temp_file(tmp_file)
+        self.assertTrue(res)
+        self.assertFalse(tmp_file.exists())
+        self.assertFalse(paths.cleanup_temp_file(None))
+        self.assertFalse(paths.cleanup_temp_file("non_existent_file.xyz"))
+
 
 if __name__ == "__main__":
     unittest.main()

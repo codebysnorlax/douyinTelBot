@@ -457,21 +457,28 @@ def register_handlers(bot: TeleBot, config: dict):
                             else:
                                 media_group = []
                                 open_files = []
-                                for idx_in_chunk, img_path in enumerate(chunk):
-                                    f = open(img_path, "rb")
-                                    open_files.append(f)
-                                    input_media = types.InputMediaPhoto(f)
-                                    if chunk_idx == 0 and idx_in_chunk == 0:
-                                        input_media.caption = f"<b>{clean_title}</b>\n\n• {len(images)} Photos"
-                                        input_media.parse_mode = "HTML"
-                                    media_group.append(input_media)
+                                try:
+                                    for idx_in_chunk, img_path in enumerate(chunk):
+                                        f = open(img_path, "rb")
+                                        open_files.append(f)
+                                        input_media = types.InputMediaPhoto(f)
+                                        if chunk_idx == 0 and idx_in_chunk == 0:
+                                            input_media.caption = f"<b>{clean_title}</b>\n\n• {len(images)} Photos"
+                                            input_media.parse_mode = "HTML"
+                                        media_group.append(input_media)
 
-                                sent_msgs = bot.send_media_group(chat_id=chat_id, media=media_group)
-                                for f in open_files:
-                                    f.close()
-                                for m in sent_msgs:
-                                    if m.photo:
-                                        photo_file_ids.append(m.photo[-1].file_id)
+                                    sent_msgs = bot.send_media_group(chat_id=chat_id, media=media_group)
+                                    for m in sent_msgs:
+                                        if m.photo:
+                                            photo_file_ids.append(m.photo[-1].file_id)
+                                finally:
+                                    for f in open_files:
+                                        try:
+                                            f.close()
+                                        except Exception:
+                                            pass
+                            if len(chunks) > 1 and chunk_idx < len(chunks) - 1:
+                                time.sleep(0.3)
 
                         audio_markup = keyboards.make_album_keyboard(vid)
                         audio_id = None

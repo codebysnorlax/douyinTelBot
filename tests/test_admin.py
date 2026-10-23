@@ -85,6 +85,24 @@ class TestAdmin(unittest.TestCase):
         count = admin.purge_all_errors()
         self.assertEqual(count, 5)
 
+    @patch("src.storage.db.get_cached_video")
+    def test_deliver_media_to_admin_chunked_album(self, mock_get_cached):
+        import json
+        from unittest.mock import MagicMock
+        photos = [f"fid_{i}" for i in range(25)]
+        mock_get_cached.return_value = {
+            "format": "Photo Album",
+            "filesize": 5000000,
+            "title": "Big Album 25 Photos",
+            "telegram_file_id": json.dumps({"images": photos, "audio_id": "audio_123"}),
+            "telegram_audio_id": "audio_123"
+        }
+        mock_bot = MagicMock()
+        admin.deliver_media_to_admin(mock_bot, "7699259202980335801", chat_id=5442726683)
+        # 25 photos should produce 3 chunks: 10 + 10 + 5
+        self.assertEqual(mock_bot.send_media_group.call_count, 3)
+        self.assertEqual(mock_bot.send_audio.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

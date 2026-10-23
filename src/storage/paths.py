@@ -95,3 +95,18 @@ def get_cookies_path() -> Path:
     if cand2.exists():
         return cand2
     return get_base_data_dir() / "cookies.txt"
+
+
+def cleanup_temp_file(file_path: str | Path | None) -> bool:
+    """Safely deletes a local temporary file if it exists."""
+    if not file_path:
+        return False
+    try:
+        p = Path(file_path)
+        if p.exists() and p.is_file():
+            p.unlink()
+            return True
+    except Exception as e:
+        logger.debug(f"Failed to delete temp file {file_path}: {e}")
+    return False
+
