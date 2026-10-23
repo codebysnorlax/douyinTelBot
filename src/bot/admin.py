@@ -224,7 +224,9 @@ def deliver_media_to_admin(bot, vid: str, chat_id: int):
                     for idx, vfid in enumerate(v_fids):
                         v_cap = f"<b>{safe_title}</b> (Part {idx+1}/{len(v_fids)})" if idx == 0 else ""
                         bot.send_video(chat_id=chat_id, video=vfid, caption=v_cap, parse_mode="HTML")
+                    active_markup = keyboards.make_multi_video_keyboard(vid)
                 else:
+                    active_markup = album_markup
                     photos = cdata.get("images") or cdata.get("photos", [])
                     if photos:
                         chunk_size = 10
@@ -240,9 +242,9 @@ def deliver_media_to_admin(bot, vid: str, chat_id: int):
                                     media_group[0].parse_mode = "HTML"
                                 bot.send_media_group(chat_id=chat_id, media=media_group)
                 if audio_id:
-                    bot.send_audio(chat_id=chat_id, audio=audio_id, title=safe_title, performer="Douyin", reply_markup=album_markup)
+                    bot.send_audio(chat_id=chat_id, audio=audio_id, title=safe_title, performer="Douyin", reply_markup=active_markup)
                 else:
-                    bot.send_message(chat_id=chat_id, text=caption, parse_mode="HTML", reply_markup=album_markup)
+                    bot.send_message(chat_id=chat_id, text=caption, parse_mode="HTML", reply_markup=active_markup)
             except Exception as e:
                 bot.send_message(chat_id, f"Failed to deliver album: {e}")
         return

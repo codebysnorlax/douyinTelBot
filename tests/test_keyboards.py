@@ -46,6 +46,16 @@ class TestKeyboards(unittest.TestCase):
         self.assertIn("status:7699399848038466011", callbacks)
         self.assertIn("https://www.douyin.com/note/7699399848038466011", urls)
 
+    def test_multi_video_keyboard(self):
+        kb = keyboards.make_multi_video_keyboard("7699399848038466012")
+        self.assertIsNotNone(kb.keyboard)
+        callbacks = [btn.callback_data for row in kb.keyboard for btn in row if btn.callback_data]
+        urls = [btn.url for row in kb.keyboard for btn in row if btn.url]
+        self.assertNotIn("slideshow:7699399848038466012", callbacks)
+        self.assertIn("status:7699399848038466012", callbacks)
+        self.assertIn("https://www.douyin.com/video/7699399848038466012", urls)
+
+
     def test_errors_pagination_keyboard(self):
         errors = [
             {"id": 42, "error_type": "HttpError", "module": "fetch"}

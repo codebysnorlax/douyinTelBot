@@ -122,6 +122,21 @@ def make_album_keyboard(vid: str) -> types.InlineKeyboardMarkup:
     return markup
 
 
+def make_multi_video_keyboard(vid: str) -> types.InlineKeyboardMarkup:
+    """Creates the interactive inline buttons for multi-video / live photo posts."""
+    markup = types.InlineKeyboardMarkup()
+    btn_status = types.InlineKeyboardButton(
+        text="Check duplicate & banned status",
+        callback_data=f"status:{vid}"
+    )
+    origin_url = f"https://www.douyin.com/video/{vid}"
+    btn_origin = types.InlineKeyboardButton(text="Origin URL", url=origin_url)
+
+    markup.row(btn_status)
+    markup.row(btn_origin)
+    return markup
+
+
 def make_single_video_action_keyboard(video_id: str, return_page: int = 1) -> types.InlineKeyboardMarkup:
     """Builds action buttons for a single cached video item."""
     markup = types.InlineKeyboardMarkup()

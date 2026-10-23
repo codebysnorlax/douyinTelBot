@@ -313,11 +313,11 @@ def register_handlers(bot: TeleBot, config: dict):
                             for idx, fid in enumerate(v_fids):
                                 v_cap = f"<b>{clean_title}</b> (Part {idx+1}/{len(v_fids)})" if idx == 0 else ""
                                 bot.send_video(chat_id=chat_id, video=fid, caption=v_cap, parse_mode="HTML")
-                            album_markup = keyboards.make_album_keyboard(vid)
+                            mv_markup = keyboards.make_multi_video_keyboard(vid)
                             if cached_data.get("audio_id"):
-                                bot.send_audio(chat_id=chat_id, audio=cached_data["audio_id"], caption="Companion Audio", reply_markup=album_markup)
+                                bot.send_audio(chat_id=chat_id, audio=cached_data["audio_id"], caption="Companion Audio", reply_markup=mv_markup)
                             else:
-                                bot.send_message(chat_id=chat_id, text=f"<b>Delivered {len(v_fids)} video clips</b>", parse_mode="HTML", reply_markup=album_markup)
+                                bot.send_message(chat_id=chat_id, text=f"<b>Delivered {len(v_fids)} video clips</b>", parse_mode="HTML", reply_markup=mv_markup)
                         # A2: Cached Photo Album with chunking
                         else:
                             img_fids = cached_data.get("images", [])
@@ -386,7 +386,7 @@ def register_handlers(bot: TeleBot, config: dict):
                                 if sent_v.video:
                                     video_file_ids.append(sent_v.video.file_id)
 
-                        album_markup = keyboards.make_album_keyboard(vid)
+                        mv_markup = keyboards.make_multi_video_keyboard(vid)
                         audio_id = None
                         if result.get("audio_path") and os.path.exists(result["audio_path"]):
                             with open(result["audio_path"], "rb") as af:
@@ -395,7 +395,7 @@ def register_handlers(bot: TeleBot, config: dict):
                                     audio=af,
                                     title=result.get("music_title", "Douyin Audio"),
                                     performer=result.get("music_author", "Douyin"),
-                                    reply_markup=album_markup
+                                    reply_markup=mv_markup
                                 )
                                 if sent_audio.audio:
                                     audio_id = sent_audio.audio.file_id
@@ -404,7 +404,7 @@ def register_handlers(bot: TeleBot, config: dict):
                                 chat_id=chat_id,
                                 text=f"<b>Delivered {len(videos)} video clips</b>",
                                 parse_mode="HTML",
-                                reply_markup=album_markup
+                                reply_markup=mv_markup
                             )
 
                         if video_file_ids:
